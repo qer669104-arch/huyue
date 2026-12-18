@@ -4,14 +4,17 @@ import SwiftUI
 struct HuYueApp: App {
     @StateObject private var session = SessionStore()
     @StateObject private var settings = SettingsStore()
+    @StateObject private var theme = ThemeStore()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(session)
                 .environmentObject(settings)
+                .environmentObject(theme)
                 .preferredColorScheme(settings.colorScheme)
-                .tint(Theme.accent)
+                .tint(theme.accent)
+                .animation(Motion.elegant, value: theme.themeColorHex)
                 .onAppear {
                     HupuAPI.shared.cookieProvider = {
                         KeychainStore.read(key: "hupu-cookie")
@@ -27,18 +30,39 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $selectedTab) {
             ForumHomeView()
-                .tabItem { Label("论坛", systemImage: "bubble.left.and.bubble.right.fill") }
+                .tabContentMotion(isSelected: selectedTab == 0)
+                .tabItem { tabLabel("论坛", systemImage: "bubble.left.and.bubble.right.fill", tab: 0) }
                 .tag(0)
             MatchListView()
-                .tabItem { Label("赛事", systemImage: "sportscourt.fill") }
+                .tabContentMotion(isSelected: selectedTab == 1)
+                .tabItem { tabLabel("赛事", systemImage: "sportscourt.fill", tab: 1) }
                 .tag(1)
             SearchView()
-                .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+                .tabContentMotion(isSelected: selectedTab == 2)
+                .tabItem { tabLabel("搜索", systemImage: "magnifyingglass", tab: 2) }
                 .tag(2)
             ProfileView()
-                .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
+                .tabContentMotion(isSelected: selectedTab == 3)
+                .tabItem { tabLabel("我的", systemImage: "person.crop.circle.fill", tab: 3) }
                 .tag(3)
         }
         .haptic(.selection, trigger: selectedTab)
+        .onOpenURL { url in
+            // Widget deep links: huyue://match, huyue://board/1
+            switch url.host {
+            case "match": selectedTab = 1
+            case "board": selectedTab = 0
+            default: break
+            }
+        }
+    }
+
+    private func tabLabel(_ title: String, systemImage: String, tab: Int) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: systemImage)
+                .symbolEffect(.bounce, value: selectedTab == tab)
+        }
     }
 }
