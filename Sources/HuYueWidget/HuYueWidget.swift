@@ -16,15 +16,23 @@ enum WidgetTheme {
         return Color(hex: hex) ?? Color(hex: defaultHex)!
     }
 
+    /// Explicit adaptive text colors. Widget content must never rely
+    /// on implicit foreground styles: with a custom container
+    /// background the system does not guarantee contrast, and an
+    /// earlier build rendered as a blank tinted rectangle.
+    static let primaryText = Color(uiColor: .label)
+    static let secondaryText = Color(uiColor: .secondaryLabel)
+
     /// Ambient backdrop matching the app: grouped base with a soft
-    /// theme-tinted glow washing down from the top.
+    /// theme-tinted glow washing down from the top. Kept light so
+    /// dark text stays readable in light mode.
     @ViewBuilder
     static var background: some View {
         ZStack {
             Color(uiColor: .systemGroupedBackground)
-            LinearGradient(colors: [accent.opacity(0.24), accent.opacity(0.05)],
+            LinearGradient(colors: [accent.opacity(0.16), accent.opacity(0.03)],
                            startPoint: .top, endPoint: .bottom)
-            RadialGradient(colors: [accent.opacity(0.22), Color.clear],
+            RadialGradient(colors: [accent.opacity(0.14), Color.clear],
                            center: UnitPoint(x: 0.5, y: -0.1),
                            startRadius: 0, endRadius: 260)
         }
@@ -42,38 +50,29 @@ extension Color {
     }
 }
 
-// MARK: - Glass chip styling
+// MARK: - Row styling (flat fills only)
 
-/// Liquid Glass chip: native glassEffect on iOS 26, translucent
-/// material + hairline highlight fallback on earlier systems.
-struct GlassChip: ViewModifier {
-    var cornerRadius: CGFloat = 12
-    var tint: Color? = nil
+/// Flat glass-look row: translucent solid fill + hairline highlight.
+/// Deliberately NOT glassEffect — native glass inside a widget
+/// extension rendered the whole content layer invisible on device
+/// (blank tinted rectangle), so widgets use plain fills.
+struct FlatRow: ViewModifier {
+    var cornerRadius: CGFloat = 14
 
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(glass, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        } else {
-            content
-                .background(.ultraThinMaterial,
-                            in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.35), lineWidth: 0.5)
-                )
-        }
-    }
-
-    @available(iOS 26.0, *)
-    private var glass: Glass {
-        if let tint { return .regular.tint(tint.opacity(0.35)) }
-        return .regular
+        content
+            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.85),
+                        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(Color(uiColor: .separator).opacity(0.5), lineWidth: 0.5)
+            )
     }
 }
 
 extension View {
-    func glassChip(cornerRadius: CGFloat = 12, tint: Color? = nil) -> some View {
-        modifier(GlassChip(cornerRadius: cornerRadius, tint: tint))
+    func flatRow(cornerRadius: CGFloat = 14) -> some View {
+        modifier(FlatRow(cornerRadius: cornerRadius))
     }
 }
 
@@ -81,7 +80,7 @@ extension View {
 
 enum WidgetNet {
     static func getJSON(_ url: URL) async throws -> [String: Any] {
-        var request = URLRequest(url: url, timeoutInterval: 12)
+        var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
                          forHTTPHeaderField: "User-Agent")
         let (data, _) = try await URLSession.shared.data(for: request)
@@ -108,22 +107,100 @@ enum WidgetNet {
     }
 }
 
-// MARK: - Cache (last good data, in App Group suite if available)
+/// Runs `work` with a hard timeout so a timeline provider can never
+/// hang waiting on the network (a hung provider leaves the widget
+/// blank). Returns nil on timeout.
+func withTimeout<T>(_ seconds: Double, _ work: @escaping () async -> T) async -> T? {
+    await withTaskGroup(of: T?.self) { group in
+        group.addTask { await work() }
+        group.addTask {
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            return nil
+        }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first
+    }
+}
 
+// MARK: - Cache (last good data, widget's own defaults first)
+
+/// Cache lives in the widget extension's own standard defaults so it
+/// survives even when free-certificate signing strips the App Group.
+/// App Group suite is mirrored/read as a secondary location.
 enum WidgetCache {
-    private static var defaults: UserDefaults {
-        UserDefaults(suiteName: WidgetTheme.appGroup) ?? .standard
+    private static var stores: [UserDefaults] {
+        var result: [UserDefaults] = [.standard]
+        if let suite = UserDefaults(suiteName: WidgetTheme.appGroup) {
+            result.append(suite)
+        }
+        return result
     }
 
     static func save<T: Encodable>(_ value: T, key: String) {
-        if let data = try? JSONEncoder().encode(value) {
-            defaults.set(data, forKey: key)
-        }
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        for store in stores { store.set(data, forKey: key) }
     }
 
     static func load<T: Decodable>(_ type: T.Type, key: String) -> T? {
-        guard let data = defaults.data(forKey: key) else { return nil }
-        return try? JSONDecoder().decode(type, from: data)
+        for store in stores {
+            if let data = store.data(forKey: key),
+               let value = try? JSONDecoder().decode(type, from: data) {
+                return value
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - Shared header / empty state
+
+struct WidgetHeader: View {
+    var icon: String
+    var iconColor: Color
+    var title: String
+    var liveBadge: Bool = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(iconColor)
+            Text(title)
+                .font(.caption.weight(.bold))
+                .foregroundStyle(WidgetTheme.primaryText)
+            Text("· 虎阅")
+                .font(.caption2)
+                .foregroundStyle(WidgetTheme.secondaryText)
+            Spacer()
+            if liveBadge {
+                HStack(spacing: 3) {
+                    Circle().fill(Color.red).frame(width: 6, height: 6)
+                    Text("直播中").font(.caption2.weight(.semibold)).foregroundStyle(Color.red)
+                }
+            }
+        }
+    }
+}
+
+struct WidgetEmptyState: View {
+    var message: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Spacer(minLength: 0)
+            Image(systemName: "arrow.clockwise")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(WidgetTheme.accent)
+            Text(message)
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(WidgetTheme.primaryText)
+            Text("点按打开虎阅，稍后会自动刷新")
+                .font(.caption2)
+                .foregroundStyle(WidgetTheme.secondaryText)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -156,19 +233,34 @@ struct MatchProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (MatchEntry) -> Void) {
+        // Snapshots must answer immediately: cache or sample, no network.
         if context.isPreview {
             completion(MatchEntry(date: Date(), matches: Self.sample))
             return
         }
-        Task { completion(await Self.entry()) }
+        if let cached = WidgetCache.load([WidgetMatch].self, key: "widgetMatches"),
+           !cached.isEmpty {
+            completion(MatchEntry(date: Date(), matches: cached))
+        } else {
+            completion(MatchEntry(date: Date(), matches: Self.sample))
+        }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<MatchEntry>) -> Void) {
         Task {
-            let entry = await Self.entry()
+            let entry = await withTimeout(12) { await Self.entry() }
+                ?? Self.fallbackEntry()
             let next = Calendar.current.date(byAdding: .minute, value: 30, to: Date())!
             completion(Timeline(entries: [entry], policy: .after(next)))
         }
+    }
+
+    static func fallbackEntry() -> MatchEntry {
+        if let cached = WidgetCache.load([WidgetMatch].self, key: "widgetMatches"),
+           !cached.isEmpty {
+            return MatchEntry(date: Date(), matches: cached)
+        }
+        return MatchEntry(date: Date(), matches: [], failed: true)
     }
 
     static var sample: [WidgetMatch] {
@@ -186,14 +278,11 @@ struct MatchProvider: TimelineProvider {
     static func entry() async -> MatchEntry {
         do {
             let matches = try await fetch()
+            if matches.isEmpty { return fallbackEntry() }
             WidgetCache.save(matches, key: "widgetMatches")
             return MatchEntry(date: Date(), matches: matches)
         } catch {
-            if let cached = WidgetCache.load([WidgetMatch].self, key: "widgetMatches"),
-               !cached.isEmpty {
-                return MatchEntry(date: Date(), matches: cached)
-            }
-            return MatchEntry(date: Date(), matches: [], failed: true)
+            return fallbackEntry()
         }
     }
 
@@ -285,13 +374,12 @@ struct MatchWidgetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            header
+            WidgetHeader(icon: "sportscourt.fill",
+                         iconColor: WidgetTheme.accent,
+                         title: "今日赛事",
+                         liveBadge: entry.matches.contains(where: { $0.isLive }))
             if entry.matches.isEmpty {
-                Spacer()
-                Text(entry.failed ? "暂时拿不到赛程，稍后再试" : "暂无比赛")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Spacer()
+                WidgetEmptyState(message: entry.failed ? "暂时无法加载赛程" : "暂无比赛")
             } else {
                 ForEach(entry.matches.prefix(limit)) { match in
                     matchRow(match)
@@ -299,48 +387,40 @@ struct MatchWidgetView: View {
                 Spacer(minLength: 0)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(14)
         .containerBackground(for: .widget) { WidgetTheme.background }
         .widgetURL(URL(string: "huyue://match"))
     }
 
-    private var header: some View {
-        HStack(spacing: 5) {
-            Image(systemName: "sportscourt.fill")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(WidgetTheme.accent)
-            Text("今日赛事")
-                .font(.caption.weight(.bold))
-            Spacer()
-            if entry.matches.contains(where: { $0.isLive }) {
-                HStack(spacing: 3) {
-                    Circle().fill(Color.red).frame(width: 6, height: 6)
-                    Text("直播中").font(.caption2.weight(.semibold)).foregroundStyle(Color.red)
-                }
-            }
-        }
-    }
-
     private func matchRow(_ match: WidgetMatch) -> some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(match.homeName).font(.subheadline.weight(.medium)).lineLimit(1)
-                Text(match.awayName).font(.subheadline.weight(.medium)).lineLimit(1)
+                Text(match.homeName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(WidgetTheme.primaryText)
+                    .lineLimit(1)
+                Text(match.awayName)
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(WidgetTheme.primaryText)
+                    .lineLimit(1)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
                 if match.isCompleted || match.isLive {
                     Text(match.homeScore ?? "-")
                         .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(WidgetTheme.primaryText)
                     Text(match.awayScore ?? "-")
                         .font(.subheadline.weight(.bold).monospacedDigit())
+                        .foregroundStyle(WidgetTheme.primaryText)
                 } else if let date = match.startDate {
                     Text(date, format: .dateTime.hour().minute())
                         .font(.subheadline.weight(.semibold).monospacedDigit())
                         .foregroundStyle(WidgetTheme.accent)
                     Text(date, format: .dateTime.month().day())
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(WidgetTheme.secondaryText)
                 }
             }
             VStack(spacing: 2) {
@@ -349,14 +429,14 @@ struct MatchWidgetView: View {
                     .foregroundStyle(WidgetTheme.accent)
                 Text(match.isLive ? "进行中" : match.statusText)
                     .font(.caption2)
-                    .foregroundStyle(match.isLive ? Color.red : Color.secondary)
+                    .foregroundStyle(match.isLive ? Color.red : WidgetTheme.secondaryText)
                     .lineLimit(1)
             }
             .frame(width: 44)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .glassChip(cornerRadius: 14)
+        .flatRow(cornerRadius: 14)
     }
 }
 
@@ -368,6 +448,7 @@ struct MatchWidget: Widget {
         .configurationDisplayName("今日赛事")
         .description("NBA、CBA、英超的直播、即将开始与最近结束的比赛")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .contentMarginsDisabled()
     }
 }
 
@@ -396,15 +477,29 @@ struct ThreadProvider: TimelineProvider {
             completion(ThreadEntry(date: Date(), threads: Self.sample))
             return
         }
-        Task { completion(await Self.entry()) }
+        if let cached = WidgetCache.load([WidgetThread].self, key: "widgetThreads"),
+           !cached.isEmpty {
+            completion(ThreadEntry(date: Date(), threads: cached))
+        } else {
+            completion(ThreadEntry(date: Date(), threads: Self.sample))
+        }
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ThreadEntry>) -> Void) {
         Task {
-            let entry = await Self.entry()
+            let entry = await withTimeout(12) { await Self.entry() }
+                ?? Self.fallbackEntry()
             let next = Calendar.current.date(byAdding: .minute, value: 30, to: Date())!
             completion(Timeline(entries: [entry], policy: .after(next)))
         }
+    }
+
+    static func fallbackEntry() -> ThreadEntry {
+        if let cached = WidgetCache.load([WidgetThread].self, key: "widgetThreads"),
+           !cached.isEmpty {
+            return ThreadEntry(date: Date(), threads: cached)
+        }
+        return ThreadEntry(date: Date(), threads: [], failed: true)
     }
 
     static var sample: [WidgetThread] {
@@ -418,14 +513,11 @@ struct ThreadProvider: TimelineProvider {
     static func entry() async -> ThreadEntry {
         do {
             let threads = try await fetch()
+            if threads.isEmpty { return fallbackEntry() }
             WidgetCache.save(threads, key: "widgetThreads")
             return ThreadEntry(date: Date(), threads: threads)
         } catch {
-            if let cached = WidgetCache.load([WidgetThread].self, key: "widgetThreads"),
-               !cached.isEmpty {
-                return ThreadEntry(date: Date(), threads: cached)
-            }
-            return ThreadEntry(date: Date(), threads: [], failed: true)
+            return fallbackEntry()
         }
     }
 
@@ -472,20 +564,11 @@ struct ThreadWidgetView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 5) {
-                Image(systemName: "flame.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(Color.red)
-                Text("步行街热帖")
-                    .font(.caption.weight(.bold))
-                Spacer()
-            }
+            WidgetHeader(icon: "flame.fill",
+                         iconColor: Color.red,
+                         title: "步行街热帖")
             if entry.threads.isEmpty {
-                Spacer()
-                Text(entry.failed ? "暂时拿不到热帖，稍后再试" : "暂无热帖")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                Spacer()
+                WidgetEmptyState(message: entry.failed ? "暂时无法加载热帖" : "暂无热帖")
             } else {
                 ForEach(Array(entry.threads.prefix(limit).enumerated()), id: \.element.id) { index, thread in
                     threadRow(rank: index + 1, thread: thread)
@@ -493,6 +576,7 @@ struct ThreadWidgetView: View {
                 Spacer(minLength: 0)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(14)
         .containerBackground(for: .widget) { WidgetTheme.background }
         .widgetURL(URL(string: "huyue://board/1"))
@@ -502,18 +586,19 @@ struct ThreadWidgetView: View {
         HStack(alignment: .top, spacing: 8) {
             Text("\(rank)")
                 .font(.caption.weight(.heavy).monospacedDigit())
-                .foregroundStyle(rank <= 3 ? Color.white : Color.secondary)
+                .foregroundStyle(rank <= 3 ? Color.white : WidgetTheme.secondaryText)
                 .frame(width: 20, height: 20)
-                .background(rank <= 3 ? WidgetTheme.accent : Color.secondary.opacity(0.15),
+                .background(rank <= 3 ? WidgetTheme.accent : Color(uiColor: .tertiarySystemFill),
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             VStack(alignment: .leading, spacing: 2) {
                 Text(thread.title)
                     .font(.subheadline.weight(.medium))
+                    .foregroundStyle(WidgetTheme.primaryText)
                     .lineLimit(family == .systemLarge ? 2 : 1)
                 HStack(spacing: 6) {
                     Text(thread.username)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(WidgetTheme.secondaryText)
                         .lineLimit(1)
                     HStack(spacing: 2) {
                         Image(systemName: "bubble.right.fill").font(.caption2)
@@ -526,7 +611,7 @@ struct ThreadWidgetView: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .glassChip(cornerRadius: 14)
+        .flatRow(cornerRadius: 14)
     }
 }
 
@@ -538,6 +623,7 @@ struct ThreadWidget: Widget {
         .configurationDisplayName("步行街热帖")
         .description("步行街主干道回复最多的帖子")
         .supportedFamilies([.systemMedium, .systemLarge])
+        .contentMarginsDisabled()
     }
 }
 

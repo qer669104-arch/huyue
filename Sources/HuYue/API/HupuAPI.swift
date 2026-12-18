@@ -130,7 +130,75 @@ final class HupuAPI {
                                  name: name, boards: boards)
         }
         if result.isEmpty { throw AppError.empty("没有获取到专区列表") }
-        return result
+        return Self.insertingLeagueOfLegends(into: result)
+    }
+
+    /// The zone SSR payload has no 英雄联盟 category (verified
+    /// 2026-12-18), but the official app has one, so it's built in
+    /// here and merged into the rail after 影视娱乐 (official order).
+    /// Every board below was verified guest-side on 2026-12-18:
+    /// name/logo/heat count from https://m.hupu.com/zone/{topicId}
+    /// SSR `zoneData` (all cateId 40; heat counts matched the
+    /// official app screenshot), and each topicId confirmed to load
+    /// threads via /api/v2/bbs/topicThreads. Heat counts are that
+    /// day's snapshot; logos are stable CDN URLs. If the SSR ever
+    /// starts returning the category itself, the built-in copy is
+    /// skipped.
+    private static func insertingLeagueOfLegends(
+        into categories: [BoardCategory]
+    ) -> [BoardCategory] {
+        guard !categories.contains(where: { $0.name == "英雄联盟" }) else {
+            return categories
+        }
+        // (topicId, name, logo, heat count snapshot 2026-12-18)
+        let raw: [(Int, String, String, Int)] = [
+            (85, "英雄联盟", "https://i1.hoopchina.com.cn/marketing-activity/25318-tby5pw.png", 654366),
+            (817, "IG专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-r8sb5n.png", 22),
+            (814, "BLG专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-d8d4is.png", 64),
+            (828, "T1专区", "https://i5.hoopchina.com.cn/marketing-activity/25318-epwv6a.png", 188),
+            (824, "TES专区", "https://i1.hoopchina.com.cn/marketing-activity/25318-rqkcpc.png", 24),
+            (818, "JDG专区", "https://i1.hoopchina.com.cn/marketing-activity/25318-ffngce.png", 4),
+            (812, "WBG专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-gqaopq.png", 9),
+            (813, "AL专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-jmozfm.png", 7),
+            (829, "GEN专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-qtmi3m.png", 2),
+            (815, "LNG专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-77ayi3.png", 1),
+            (811, "EDG专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-1r0ddb.png", 4),
+            (823, "RNG专区", "https://i5.hoopchina.com.cn/marketing-activity/25318-k6w1rm.png", 12),
+            (827, "WE专区", "https://i1.hoopchina.com.cn/marketing-activity/25318-8oqf1l.png", 5),
+            (830, "DK专区", "https://i1.hoopchina.com.cn/marketing-activity/25318-or7snd.png", 2),
+            (831, "KT专区", "https://i1.hoopchina.com.cn/marketing-activity/25318-snvjp6.png", 1),
+            (816, "FPX专区", "https://i5.hoopchina.com.cn/marketing-activity/25318-4brons.png", 0),
+            (821, "OMG专区", "https://i5.hoopchina.com.cn/marketing-activity/25318-veex66.png", 6),
+            (820, "NIP专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-23w6qr.png", 0),
+            (819, "LGD专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-ciwv3l.png", 1),
+            (825, "TT专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-nke0qt.png", 2),
+            (826, "UP专区", "https://i3.hoopchina.com.cn/marketing-activity/25318-uwyo8v.png", 3),
+            (822, "LOL话题讨论", "https://i5.hoopchina.com.cn/newsPost/2651-2sra7mrc-upload-1777622941603-3.png", 135)
+        ]
+        let boards = raw.map { id, name, logo, count in
+            Board(id: id, name: name, logoURL: URL(string: logo),
+                  countText: count > 0 ? Self.heatText(count) : nil)
+        }
+        let lol = BoardCategory(id: "40-英雄联盟", name: "英雄联盟",
+                                boards: boards)
+        var merged = categories
+        if let index = merged.firstIndex(where: { $0.name == "影视娱乐" }) {
+            merged.insert(lol, at: index + 1)
+        } else if let index = merged.firstIndex(where: { $0.name == "游戏" }) {
+            merged.insert(lol, at: index)
+        } else {
+            merged.append(lol)
+        }
+        return merged
+    }
+
+    /// Heat count formatting matching the zone SSR strings
+    /// ("65.4万" for large counts, plain integer for small ones).
+    private static func heatText(_ count: Int) -> String {
+        if count >= 10_000 {
+            return String(format: "%.1f万", Double(count) / 10_000)
+        }
+        return "\(count)"
     }
 
     // MARK: - Forum: thread list

@@ -164,13 +164,6 @@ struct ThreadView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.cardBackground,
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(alignment: .leading) {
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(theme.accentGradient)
-                .frame(width: 5)
-                .padding(.vertical, 14)
-                .padding(.leading, 5)
-        }
         .overlay(
             RoundedRectangle(cornerRadius: 18, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)

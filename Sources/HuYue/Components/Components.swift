@@ -1060,26 +1060,28 @@ struct TeamLogoView: View {
 // MARK: - Post content
 
 /// Renders parsed post content: text paragraphs, sized images
-/// (stickers small, photos height-capped, consecutive photos in a
-/// grid) and videos. Sizing follows 我的 → 阅读 → 图片大小.
+/// (stickers small, single photos height-capped, consecutive photos
+/// in a stacked-card carousel) and videos. Sizing follows
+/// 我的 → 阅读 → 图片大小.
 struct ContentBlocksView: View {
     let blocks: [ContentBlock]
     @EnvironmentObject private var settings: SettingsStore
-    @State private var previewURL: URL?
+    @State private var preview: ImagePreviewSelection?
     @State private var imageTapTick = 0
 
     /// Consecutive images are grouped: stickers flow in a row,
-    /// regular photos become a thumbnail grid (2+), single photos
-    /// render full-width height-capped.
+    /// regular photos become a stacked carousel (2+), single photos
+    /// render full-width height-capped. Text/video blocks keep
+    /// their order, so mixed text-image-text stays intact.
     private enum Row: Identifiable {
         case block(ContentBlock)
         case stickers([ContentImage])
-        case grid([ContentImage])
+        case carousel([ContentImage])
         var id: String {
             switch self {
             case .block(let b): return b.id
             case .stickers(let imgs): return "s:" + imgs.map { $0.url.absoluteString }.joined(separator: ",")
-            case .grid(let imgs): return "g:" + imgs.map { $0.url.absoluteString }.joined(separator: ",")
+            case .carousel(let imgs): return "c:" + imgs.map { $0.url.absoluteString }.joined(separator: ",")
             }
         }
     }
@@ -1094,7 +1096,7 @@ struct ContentBlocksView: View {
             } else if pending.count == 1 {
                 result.append(.block(.image(pending[0])))
             } else {
-                result.append(.grid(pending))
+                result.append(.carousel(pending))
             }
             pending = []
         }
@@ -1114,6 +1116,14 @@ struct ContentBlocksView: View {
         return result
     }
 
+    /// Every image in this post/comment, for full-screen paging.
+    private var allImageURLs: [URL] {
+        blocks.compactMap { block in
+            if case .image(let image) = block { return image.url }
+            return nil
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             ForEach(rows) { row in
@@ -1122,14 +1132,23 @@ struct ContentBlocksView: View {
                     blockView(block)
                 case .stickers(let images):
                     stickerRow(images)
-                case .grid(let images):
-                    imageGrid(images)
+                case .carousel(let images):
+                    if settings.loadImages {
+                        StackedImageCarouselView(
+                            images: images,
+                            sizeOption: settings.imageSize
+                        ) { image in
+                            openPreview(image.url)
+                        }
+                    } else {
+                        hiddenImageLabel
+                    }
                 }
             }
         }
         .haptic(.impact(weight: .light), trigger: imageTapTick)
-        .sheet(item: $previewURL) { url in
-            ImagePreviewView(url: url)
+        .fullScreenCover(item: $preview) { selection in
+            ImagePreviewView(urls: selection.urls, index: selection.index)
         }
     }
 
@@ -1166,7 +1185,10 @@ struct ContentBlocksView: View {
 
     private func openPreview(_ url: URL) {
         imageTapTick += 1
-        previewURL = url
+        let urls = allImageURLs
+        preview = ImagePreviewSelection(
+            urls: urls.isEmpty ? [url] : urls,
+            index: urls.firstIndex(of: url) ?? 0)
     }
 
     /// Consecutive stickers flow left-to-right, wrapping by count.
@@ -1185,32 +1207,247 @@ struct ContentBlocksView: View {
             }
         }
     }
+}
 
-    /// 2 photos side by side, 3+ in a 3-column square grid.
-    private func imageGrid(_ images: [ContentImage]) -> some View {
-        let columnCount = images.count == 2 ? 2 : 3
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 6),
-                            count: columnCount)
-        return LazyVGrid(columns: columns, spacing: 6) {
-            ForEach(Array(images.enumerated()), id: \.offset) { _, image in
-                if settings.loadImages {
-                    Button {
-                        openPreview(image.url)
-                    } label: {
-                        RemoteImageView(url: image.url, maxPixelSize: 600,
-                                        contentMode: .fill,
-                                        showsFailureLabel: true) {
-                            Theme.insetBackground
-                        }
-                        .aspectRatio(1, contentMode: .fit)
-                        .frame(maxWidth: .infinity)
-                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    }
-                    .buttonStyle(.springyCard(scale: 0.97))
-                } else {
-                    hiddenImageLabel
+/// Which image the full-screen viewer opens on, plus the full set
+/// it can page through.
+struct ImagePreviewSelection: Identifiable {
+    let urls: [URL]
+    let index: Int
+    var id: String { "\(index):" + urls.map { $0.absoluteString }.joined(separator: ",") }
+}
+
+/// Stacked-card image carousel （酷安 style): the front photo is a
+/// rounded card, the next two peek out behind it offset and
+/// slightly rotated, with a glass "1/9" count badge and glass
+/// prev/next arrows. Swipe or tap the arrows to flip (loops),
+/// tap the front card for the full-screen viewer. Only the front
+/// and next two images are in the hierarchy, decoded downsampled.
+struct StackedImageCarouselView: View {
+    let images: [ContentImage]
+    let sizeOption: ImageSizeOption
+    let onTap: (ContentImage) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var index = 0
+    @State private var dragOffset: CGFloat = 0
+    /// Aspects learned after load for images without dimensions.
+    @State private var loadedAspects: [String: CGFloat] = [:]
+
+    /// Room on the right/top for the peeking cards behind.
+    private let peekX: CGFloat = 22
+    private let peekY: CGFloat = 14
+
+    private var count: Int { images.count }
+
+    private func image(at offset: Int) -> ContentImage {
+        images[((index + offset) % count + count) % count]
+    }
+
+    private func aspect(of image: ContentImage) -> CGFloat? {
+        image.aspectRatio ?? loadedAspects[image.url.absoluteString]
+    }
+
+    /// Front-card height: natural aspect, clamped so very wide
+    /// collages still read as a card and tall shots crop at the
+    /// 图片大小 cap.
+    private func cardHeight(cardWidth: CGFloat) -> CGFloat {
+        let cap = sizeOption.imageHeightCap
+        let floor = min(cap, cap * 0.48)
+        guard let aspect = aspect(of: image(at: 0)), aspect > 0 else {
+            return min(cap, max(floor, cardWidth * 0.72))
+        }
+        return min(cap, max(floor, cardWidth / aspect))
+    }
+
+    private var isFrontCropped: Bool {
+        // Set in body via cardWidth; approximated from screen width
+        // minus card margins/padding and the peek room.
+        let cardWidth = UIScreen.main.bounds.width - 72 - peekX
+        guard let aspect = aspect(of: image(at: 0)), aspect > 0 else { return false }
+        let natural = cardWidth / aspect
+        return natural > sizeOption.imageHeightCap + 1
+            || natural < sizeOption.imageHeightCap * 0.48 - 1
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let cardWidth = max(120, geo.size.width - peekX)
+            let height = cardHeight(cardWidth: cardWidth)
+            ZStack(alignment: .topLeading) {
+                // Peeking cards, back to front.
+                if count > 2 {
+                    peekCard(image(at: 2), depth: 2,
+                             cardWidth: cardWidth, height: height)
+                }
+                if count > 1 {
+                    peekCard(image(at: 1), depth: 1,
+                             cardWidth: cardWidth, height: height)
+                }
+                frontCard(cardWidth: cardWidth, height: height)
+            }
+            .frame(width: geo.size.width, height: height + peekY,
+                   alignment: .topLeading)
+            .overlay(alignment: .topTrailing) {
+                Text("\(index + 1)/\(count)")
+                    .font(.caption.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .liquidGlassCapsule(tint: Color.black.opacity(0.35))
+                    .padding(.top, peekY + 10)
+                    .padding(.trailing, peekX + 10)
+            }
+            .overlay(alignment: .bottomTrailing) {
+                arrowPill
+                    .padding(.trailing, peekX + 10)
+                    .padding(.bottom, 10)
+            }
+            .overlay(alignment: .bottomLeading) {
+                if isFrontCropped {
+                    Text("点开看全图")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .padding(.leading, 10)
+                        .padding(.bottom, 10)
                 }
             }
+            .animation(reduceMotion ? Motion.fade : Motion.elegant,
+                       value: height)
+        }
+        .frame(height: carouselHeight)
+        .animation(reduceMotion ? Motion.fade : Motion.elegant,
+                   value: carouselHeight)
+        .haptic(.selection, trigger: index)
+    }
+
+    /// GeometryReader needs an explicit height from outside; use
+    /// the same estimate as the card (screen-based width), the
+    /// inner layout then uses the exact measured width.
+    private var carouselHeight: CGFloat {
+        let cardWidth = UIScreen.main.bounds.width - 72 - peekX
+        return cardHeight(cardWidth: cardWidth) + peekY
+    }
+
+    private func peekCard(_ image: ContentImage, depth: Int,
+                          cardWidth: CGFloat, height: CGFloat) -> some View {
+        let dragProgress = min(1, abs(dragOffset) / 90)
+        let settle = depth == 1 ? dragProgress : dragProgress * 0.5
+        return carouselImage(image)
+            .frame(width: cardWidth, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+            )
+            .scaleEffect(1 - CGFloat(depth) * 0.035 + settle * 0.035,
+                         anchor: .bottomLeading)
+            .rotationEffect(.degrees(reduceMotion
+                                     ? 0
+                                     : CGFloat(depth) * 2.2 * (1 - settle)),
+                            anchor: .bottomLeading)
+            .offset(x: CGFloat(depth) * (peekX / 2) * (1 - settle * 0.6),
+                    y: peekY - CGFloat(depth) * (peekY / 2))
+            .opacity(1 - CGFloat(depth) * 0.12)
+    }
+
+    private func frontCard(cardWidth: CGFloat, height: CGFloat) -> some View {
+        carouselImage(image(at: 0))
+            .frame(width: cardWidth, height: height)
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+            )
+            .offset(x: dragOffset, y: peekY)
+            .rotationEffect(.degrees(reduceMotion
+                                     ? 0
+                                     : dragOffset / max(cardWidth, 1) * 3),
+                            anchor: .bottom)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .onTapGesture { onTap(image(at: 0)) }
+            // Simultaneous so vertical list scrolling starting on
+            // the carousel is never blocked; we only act on
+            // horizontal-dominant drags.
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 16)
+                    .onChanged { value in
+                        // Horizontal intent only, so vertical list
+                        // scrolling is left alone.
+                        if abs(value.translation.width)
+                            > abs(value.translation.height) {
+                            dragOffset = value.translation.width * 0.85
+                        }
+                    }
+                    .onEnded { value in
+                        let predicted = value.predictedEndTranslation.width
+                        if value.translation.width < -56 || predicted < -130 {
+                            flip(by: 1)
+                        } else if value.translation.width > 56 || predicted > 130 {
+                            flip(by: -1)
+                        } else {
+                            withAnimation(reduceMotion
+                                          ? Motion.fade : Motion.springy) {
+                                dragOffset = 0
+                            }
+                        }
+                    }
+            )
+            .accessibilityLabel("图片 \(index + 1)，共 \(count) 张，点开查看")
+    }
+
+    private func carouselImage(_ image: ContentImage) -> some View {
+        // Fixed-size base + overlay + clip: a fill-mode image can
+        // report a size wider than proposed, and a ZStack would
+        // adopt that overflow; clipping against the fixed base
+        // keeps every card strictly inside its frame.
+        Color.clear
+            .overlay {
+                RemoteImageView(url: image.url, maxPixelSize: 1000,
+                                contentMode: .fill,
+                                showsFailureLabel: true,
+                                onImageSize: { size in
+                                    if size.height > 0 {
+                                        loadedAspects[image.url.absoluteString]
+                                            = size.width / size.height
+                                    }
+                                }) {
+                    Theme.insetBackground
+                }
+            }
+            .clipped()
+    }
+
+    private var arrowPill: some View {
+        HStack(spacing: 0) {
+            Button { flip(by: -1) } label: {
+                Image(systemName: "chevron.left")
+                    .font(.subheadline.weight(.bold))
+                    .frame(width: 40, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("上一张")
+            Button { flip(by: 1) } label: {
+                Image(systemName: "chevron.right")
+                    .font(.subheadline.weight(.bold))
+                    .frame(width: 40, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("下一张")
+        }
+        .foregroundStyle(.primary)
+        .liquidGlassCapsule(interactive: true)
+        .glassGroup()
+    }
+
+    private func flip(by delta: Int) {
+        withAnimation(reduceMotion ? Motion.fade : Motion.springy) {
+            index = ((index + delta) % count + count) % count
+            dragOffset = 0
         }
     }
 }
@@ -1270,47 +1507,68 @@ struct ContentImageView: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
+    /// Minimum height for very wide images, so a wide collage
+    /// doesn't collapse into a thin strip; sides crop instead.
+    private var photoMinHeight: CGFloat { sizeOption.imageHeightCap * 0.36 }
+
     private var photoHeight: CGFloat {
         guard let aspectRatio, aspectRatio > 0 else {
             return sizeOption.imageHeightCap * 0.66
         }
-        return min(sizeOption.imageHeightCap, contentWidth / aspectRatio)
+        return min(sizeOption.imageHeightCap,
+                   max(photoMinHeight, contentWidth / aspectRatio))
     }
 
-    private var isCropped: Bool {
-        guard let aspectRatio, aspectRatio > 0 else { return false }
-        return contentWidth / aspectRatio > sizeOption.imageHeightCap + 1
+    /// "长图" when cropped vertically, "宽图" when cropped
+    /// horizontally, nil when the whole image fits.
+    private var cropBadge: String? {
+        guard let aspectRatio, aspectRatio > 0 else { return nil }
+        let natural = contentWidth / aspectRatio
+        if natural > sizeOption.imageHeightCap + 1 { return "长图" }
+        if natural < photoMinHeight - 1 { return "宽图" }
+        return nil
     }
 
     private var photoBody: some View {
-        ZStack(alignment: .bottomTrailing) {
-            RemoteImageView(url: image.url, maxPixelSize: 1200,
-                            contentMode: .fill,
-                            showsFailureLabel: true,
-                            onImageSize: { size in
-                                if size.height > 0 { loadedAspect = size.width / size.height }
-                            }) {
-                Theme.insetBackground
-            }
+        // Fixed-size base + overlay + clip. The previous ZStack
+        // adopted the fill-mode image's overflow width (a wide
+        // collage reported wider than the card), so clipShape
+        // clipped to the overflow, not the card — images spilled
+        // past the card edges. Clipping against the fixed base
+        // keeps the photo strictly inside the card width.
+        Color.clear
             .frame(maxWidth: .infinity)
             .frame(height: photoHeight)
-            .clipped()
-            if isCropped {
-                Text("长图")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color.black.opacity(0.45), in: Capsule())
-                    .padding(8)
+            .overlay {
+                RemoteImageView(url: image.url, maxPixelSize: 1200,
+                                contentMode: .fill,
+                                showsFailureLabel: true,
+                                onImageSize: { size in
+                                    if size.height > 0 {
+                                        loadedAspect = size.width / size.height
+                                    }
+                                }) {
+                    Theme.insetBackground
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
-        )
-        .animation(Motion.elegant, value: photoHeight)
+            .clipped()
+            .overlay(alignment: .bottomTrailing) {
+                if let cropBadge {
+                    Text(cropBadge)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .padding(8)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
+            )
+            .animation(Motion.elegant, value: photoHeight)
     }
 }
 
@@ -1674,94 +1932,141 @@ struct FullscreenVideoView: UIViewControllerRepresentable {
     }
 }
 
+/// Full-screen image viewer: pages through every image in the
+/// post/comment, pinch/double-tap zoom per page, glass close and
+/// save buttons, "3/9" index pill.
 struct ImagePreviewView: View {
-    let url: URL
+    let urls: [URL]
     @Environment(\.dismiss) private var dismiss
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
-    @State private var saved = false
+    @State private var current: Int
+    @State private var savedURL: URL?
     @State private var closeTick = 0
-    @State private var zoomTick = 0
+
+    init(urls: [URL], index: Int) {
+        self.urls = urls
+        _current = State(initialValue: min(max(index, 0), max(urls.count - 1, 0)))
+    }
+
+    private var currentURL: URL? {
+        urls.indices.contains(current) ? urls[current] : nil
+    }
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.black.ignoresSafeArea()
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image
-                            .resizable()
-                            .scaledToFit()
-                            .fadeInOnAppear(duration: 0.35)
-                            .scaleEffect(scale)
-                            .gesture(
-                                MagnificationGesture()
-                                    .onChanged { value in
-                                        scale = max(1, min(4, lastScale * value))
-                                    }
-                                    .onEnded { _ in lastScale = scale }
-                            )
-                            .onTapGesture(count: 2) {
-                                zoomTick += 1
-                                withAnimation(Motion.springy) {
-                                    scale = scale > 1 ? 1 : 2
-                                    lastScale = scale
-                                }
-                            }
-                    case .failure:
-                        Label("图片加载失败", systemImage: "photo")
-                            .foregroundStyle(.white)
-                    default:
-                        ProgressView().tint(.white)
-                    }
+        ZStack {
+            Color.black.ignoresSafeArea()
+            TabView(selection: $current) {
+                ForEach(Array(urls.enumerated()), id: \.offset) { offset, url in
+                    ZoomableImagePage(url: url)
+                        .tag(offset)
                 }
             }
-            .overlay(alignment: .top) {
-                HStack {
-                    Button {
-                        closeTick += 1
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
-                            .liquidGlass(in: Circle(), interactive: true)
-                    }
-                    .buttonStyle(.springyCard(scale: 0.9))
-                    .accessibilityLabel("关闭")
-                    Spacer()
-                    Button {
-                        saveToPhotos()
-                    } label: {
-                        Image(systemName: saved ? "checkmark" : "square.and.arrow.down")
-                            .font(.body.weight(.semibold))
-                            .symbolEffect(.bounce, value: saved)
-                            .contentTransition(.symbolEffect(.replace))
-                            .foregroundStyle(.primary)
-                            .frame(width: 44, height: 44)
-                            .liquidGlass(in: Circle(), interactive: true)
-                    }
-                    .buttonStyle(.springyCard(scale: 0.9))
-                    .accessibilityLabel("保存图片")
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
-                .glassGroup()
-            }
-            .haptic(.impact(weight: .light), trigger: closeTick)
-            .haptic(.selection, trigger: zoomTick)
-            .haptic(.success, trigger: saved)
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .ignoresSafeArea()
         }
+        .overlay(alignment: .top) {
+            HStack {
+                Button {
+                    closeTick += 1
+                    dismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .liquidGlass(in: Circle(), interactive: true)
+                }
+                .buttonStyle(.springyCard(scale: 0.9))
+                .accessibilityLabel("关闭")
+                Spacer()
+                if urls.count > 1 {
+                    Text("\(current + 1)/\(urls.count)")
+                        .font(.subheadline.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .liquidGlassCapsule(tint: Color.black.opacity(0.35))
+                }
+                Spacer()
+                Button {
+                    saveToPhotos()
+                } label: {
+                    Image(systemName: savedURL == currentURL
+                          ? "checkmark" : "square.and.arrow.down")
+                        .font(.body.weight(.semibold))
+                        .symbolEffect(.bounce, value: savedURL)
+                        .contentTransition(.symbolEffect(.replace))
+                        .foregroundStyle(.primary)
+                        .frame(width: 44, height: 44)
+                        .liquidGlass(in: Circle(), interactive: true)
+                }
+                .buttonStyle(.springyCard(scale: 0.9))
+                .accessibilityLabel("保存图片")
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 12)
+            .glassGroup()
+        }
+        .haptic(.impact(weight: .light), trigger: closeTick)
+        .haptic(.selection, trigger: current)
+        .haptic(.success, trigger: savedURL)
+        .statusBarHidden()
     }
 
     private func saveToPhotos() {
+        guard let url = currentURL else { return }
         Task {
             guard let (data, _) = try? await URLSession.shared.data(from: url),
                   let image = UIImage(data: data) else { return }
             UIImageWriteToSavedPhotosAlbum(image, nil, nil, nil)
-            saved = true
+            savedURL = url
+        }
+    }
+}
+
+/// One zoomable page of the full-screen viewer. Zoom state is
+/// per-page and resets when the page leaves the screen.
+private struct ZoomableImagePage: View {
+    let url: URL
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var zoomTick = 0
+
+    var body: some View {
+        AsyncImage(url: url) { phase in
+            switch phase {
+            case .success(let image):
+                image
+                    .resizable()
+                    .scaledToFit()
+                    .fadeInOnAppear(duration: 0.35)
+                    .scaleEffect(scale)
+                    .gesture(
+                        MagnificationGesture()
+                            .onChanged { value in
+                                scale = max(1, min(4, lastScale * value))
+                            }
+                            .onEnded { _ in lastScale = scale }
+                    )
+                    .onTapGesture(count: 2) {
+                        zoomTick += 1
+                        withAnimation(Motion.springy) {
+                            scale = scale > 1 ? 1 : 2
+                            lastScale = scale
+                        }
+                    }
+            case .failure:
+                Label("图片加载失败", systemImage: "photo")
+                    .foregroundStyle(.white)
+            default:
+                ProgressView().tint(.white)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .haptic(.selection, trigger: zoomTick)
+        .onDisappear {
+            scale = 1
+            lastScale = 1
         }
     }
 }

@@ -20,12 +20,32 @@ final class ForumHomeViewModel: ObservableObject {
     }
 }
 
+/// 专区页: official-Hupu-style layout (left category rail + right
+/// board grid) in Apple-native dress — ambient background, glass
+/// selection pill sliding between categories, springy cells.
+/// Categories/boards come from m.hupu.com/zone SSR (guest-verified
+/// 2026-12-18: 热门/步行街/NBA/CBA/国际足球/中国足球/综合体育/
+/// 影视娱乐/游戏/二次元/装备/数码/汽车/站务管理） plus a built-in
+/// 英雄联盟 category (the SSR payload lacks it; boards verified
+/// individually — see HupuAPI.insertingLeagueOfLegends).
+/// No 广场/关注 tabs: followed-board data isn't verified, and a
+/// fake 关注 tab would be worse than none.
 struct ForumHomeView: View {
     @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var model = ForumHomeViewModel()
     @State private var selectedBoard: Board?
+    @State private var showSearch = false
     @State private var refreshSuccessTick = 0
     @State private var refreshErrorTick = 0
+    /// Last selected category, restored on next launch.
+    @AppStorage("forumSelectedCategoryId") private var storedCategoryId = ""
+    @Namespace private var railNamespace
+
+    private var selectedCategory: BoardCategory? {
+        model.categories.first(where: { $0.id == storedCategoryId })
+            ?? model.categories.first
+    }
 
     var body: some View {
         NavigationStack {
@@ -36,36 +56,28 @@ struct ForumHomeView: View {
                     ErrorStateView(message: error) {
                         Task { await model.load() }
                     }
+                } else if model.categories.isEmpty {
+                    ContentUnavailableView(
+                        "暂无专区",
+                        systemImage: "square.grid.2x2",
+                        description: Text("下拉刷新试试")
+                    )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(AmbientBackgroundView())
                 } else {
-                    List {
-                        headerBanner
-                            .staggeredEntrance(id: "forum-banner", index: 0)
-                            .cardRow(top: 8, bottom: 6)
-
-                        ForEach(model.categories) { category in
-                            Section {
-                                ForEach(Array(category.boards.enumerated()), id: \.element.id) { index, board in
-                                    CardLink(selection: $selectedBoard, value: board) {
-                                        BoardRowView(board: board)
-                                    }
-                                    .staggeredEntrance(id: "forum-board-\(board.id)", index: index + 1)
-                                    .cardRow(top: 4, bottom: 4)
-                                }
-                            } header: {
-                                CardSectionHeader(
-                                    title: category.name,
-                                    systemImage: categoryIcon(for: category.name),
-                                    trailing: "\(category.boards.count) 个专区"
-                                )
-                                .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 0, trailing: 20))
-                            }
-                        }
-                    }
-                    .groupedList()
+                    categoryBrowser
                 }
             }
-            .navigationTitle("论坛")
+            .navigationTitle("专区")
             .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        showSearch = true
+                    } label: {
+                        Image(systemName: "magnifyingglass")
+                    }
+                    .accessibilityLabel("搜索")
+                }
                 ToolbarItem(placement: .primaryAction) {
                     NavigationLink {
                         HistoryView()
@@ -75,9 +87,136 @@ struct ForumHomeView: View {
                     .accessibilityLabel("历史记录")
                 }
             }
+            .sheet(isPresented: $showSearch) {
+                SearchView()
+                    .presentationDragIndicator(.visible)
+            }
             .navigationDestination(item: $selectedBoard) { board in
                 BoardView(board: board)
             }
+            .task {
+                if model.categories.isEmpty { await model.load() }
+            }
+        }
+        .haptic(.success, trigger: refreshSuccessTick)
+        .haptic(.error, trigger: refreshErrorTick)
+        .haptic(.selection, trigger: storedCategoryId)
+    }
+
+    // MARK: - Rail + grid
+
+    private var categoryBrowser: some View {
+        HStack(spacing: 0) {
+            categoryRail
+            Divider()
+            boardGrid
+        }
+        .background(AmbientBackgroundView())
+    }
+
+    private var categoryRail: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 2) {
+                    ForEach(model.categories) { category in
+                        categoryRow(category)
+                            .id(category.id)
+                    }
+                }
+                .padding(.vertical, 10)
+                .padding(.horizontal, 8)
+            }
+            .frame(width: 96)
+            .background(Color.primary.opacity(0.035))
+            .onAppear {
+                if let selected = selectedCategory {
+                    proxy.scrollTo(selected.id, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private func categoryRow(_ category: BoardCategory) -> some View {
+        let isSelected = category.id == selectedCategory?.id
+        return Button {
+            withAnimation(reduceMotion ? Motion.fade : Motion.springy) {
+                storedCategoryId = category.id
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Capsule()
+                    .fill(isSelected ? theme.accent : Color.clear)
+                    .frame(width: 3, height: 16)
+                Text(category.name)
+                    .font(.subheadline.weight(isSelected ? .bold : .regular))
+                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                if isSelected {
+                    Capsule()
+                        .fill(theme.accent.opacity(0.14))
+                        .overlay(
+                            Capsule().strokeBorder(
+                                theme.accent.opacity(0.28), lineWidth: 1)
+                        )
+                        .matchedGeometryEffect(
+                            id: "categorySelectionPill",
+                            in: railNamespace)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
+    }
+
+    private var boardGrid: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.vertical, showsIndicators: false) {
+                Color.clear
+                    .frame(height: 0)
+                    .id("boardGridTop")
+                if let category = selectedCategory {
+                VStack(alignment: .leading, spacing: 14) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text(category.name)
+                            .font(.title2.bold())
+                            .foregroundStyle(.primary)
+                        Text("\(category.boards.count) 个专区")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+
+                    LazyVGrid(
+                        columns: [
+                            GridItem(.flexible(), spacing: 12),
+                            GridItem(.flexible(), spacing: 12),
+                            GridItem(.flexible(), spacing: 12)
+                        ],
+                        spacing: 12
+                    ) {
+                        ForEach(category.boards) { board in
+                            BoardGridCell(board: board) {
+                                selectedBoard = board
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 14)
+                .padding(.bottom, 24)
+                .id(category.id)
+                .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity)
             .refreshable {
                 await model.load()
                 if model.errorMessage == nil {
@@ -86,71 +225,77 @@ struct ForumHomeView: View {
                     refreshErrorTick += 1
                 }
             }
-        .haptic(.success, trigger: refreshSuccessTick)
-        .haptic(.error, trigger: refreshErrorTick)
-            .task {
-                if model.categories.isEmpty { await model.load() }
+            .onChange(of: storedCategoryId) { _, _ in
+                proxy.scrollTo("boardGridTop", anchor: .top)
             }
         }
     }
+}
 
-    private var headerBanner: some View {
-        HStack(spacing: 14) {
-            Image(systemName: "basketball.fill")
-                .font(.system(size: 30, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: 56, height: 56)
-                .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous),
-                             tint: Color.white.opacity(0.18))
-            VStack(alignment: .leading, spacing: 3) {
-                Text("虎阅")
-                    .font(.title2.bold())
-                    .foregroundStyle(.white)
-                Text("步行街 · 赛事评分 · 只读刷帖")
-                    .font(.footnote)
-                    .foregroundStyle(.white.opacity(0.85))
-            }
-            Spacer()
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(theme.accentGradient,
-                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: theme.accent.opacity(0.35), radius: 12, x: 0, y: 6)
+/// One board in the 3-column grid: logo, name, heat/follower count.
+/// Flat card fill + hairline only — no per-cell glass/shadow/pulse,
+/// so a 52-board category scrolls clean.
+private struct BoardGridCell: View {
+    let board: Board
+    let action: () -> Void
+    @State private var tapTick = 0
+
+    private var heatText: String? {
+        guard let count = board.countText,
+              !count.isEmpty, count != "0" else { return nil }
+        return count
     }
 
-    private func categoryIcon(for name: String) -> String {
-        if name.contains("篮球") || name.contains("NBA") || name.contains("CBA") {
-            return "basketball.fill"
+    var body: some View {
+        Button {
+            tapTick += 1
+            action()
+        } label: {
+            VStack(spacing: 7) {
+                BoardLogoView(board: board, size: 54)
+                Text(board.name)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .frame(minHeight: 32, alignment: .top)
+                if let heatText {
+                    HStack(spacing: 3) {
+                        Image(systemName: "flame.fill")
+                            .font(.caption2)
+                            .foregroundStyle(Color.orange)
+                        Text(heatText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                } else {
+                    // Keep row heights even when a board has no count.
+                    Text(" ")
+                        .font(.caption2)
+                }
+            }
+            .padding(.vertical, 12)
+            .padding(.horizontal, 6)
+            .frame(maxWidth: .infinity)
+            .background(
+                Theme.cardBackground,
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.55),
+                                     Color.primary.opacity(0.05),
+                                     Color.primary.opacity(0.09)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
-        if name.contains("足球") || name.contains("英超") || name.contains("欧冠") {
-            return "soccerball"
-        }
-        if name.contains("电竞") || name.contains("游戏") || name.contains("英雄联盟") {
-            return "gamecontroller.fill"
-        }
-        if name.contains("影视") || name.contains("电影") || name.contains("综艺") {
-            return "film.fill"
-        }
-        if name.contains("数码") || name.contains("科技") || name.contains("手机") {
-            return "cpu.fill"
-        }
-        if name.contains("汽车") || name.contains("车") {
-            return "car.fill"
-        }
-        if name.contains("音乐") {
-            return "music.note"
-        }
-        if name.contains("情感") || name.contains("生活") {
-            return "heart.fill"
-        }
-        if name.contains("健身") || name.contains("运动") || name.contains("跑步") {
-            return "figure.run"
-        }
-        if name.contains("综合") || name.contains("步行街") || name.contains("社区") {
-            return "bubble.left.and.bubble.right.fill"
-        }
-        return "square.grid.2x2.fill"
+        .buttonStyle(.springyCard(scale: 0.94))
+        .haptic(.impact(weight: .light), trigger: tapTick)
     }
 }
 

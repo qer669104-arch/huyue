@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import WidgetKit
 
 /// Keeps the app portrait-only except while the fullscreen video
 /// player is up (see OrientationLock in Components).
@@ -39,6 +40,7 @@ struct HuYueApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active {
                         HighRefreshRate.apply(enabled: HighRefreshRate.isEnabled)
+                        WidgetCenter.shared.reloadAllTimelines()
                     }
                 }
         }
