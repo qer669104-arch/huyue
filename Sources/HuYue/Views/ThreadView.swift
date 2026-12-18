@@ -19,6 +19,7 @@ final class ThreadViewModel: ObservableObject {
 }
 
 struct ThreadView: View {
+    @EnvironmentObject private var theme: ThemeStore
     let tid: Int
     let title: String
     @StateObject private var model = ThreadViewModel()
@@ -37,12 +38,14 @@ struct ThreadView: View {
             } else if let detail = model.detail {
                 List {
                     opCard(detail)
+                        .staggeredEntrance(id: "thread-op-\(detail.tid)", index: 0)
                         .cardRow(top: 8, bottom: 6)
 
                     if !detail.lightReplies.isEmpty {
                         Section {
-                            ForEach(detail.lightReplies) { reply in
+                            ForEach(Array(detail.lightReplies.enumerated()), id: \.element.id) { index, reply in
                                 ReplyRowView(tid: detail.tid, reply: reply, highlighted: true)
+                                    .staggeredEntrance(id: "thread-light-\(reply.id)", index: index + 1)
                                     .cardRow(top: 4, bottom: 4)
                             }
                         } header: {
@@ -61,8 +64,9 @@ struct ThreadView: View {
                                 .cardStyle(padding: 16)
                                 .cardRow(top: 4, bottom: 4)
                         } else {
-                            ForEach(detail.replies) { reply in
+                            ForEach(Array(detail.replies.enumerated()), id: \.element.id) { index, reply in
                                 ReplyRowView(tid: detail.tid, reply: reply, highlighted: false)
+                                    .staggeredEntrance(id: "thread-reply-\(reply.id)", index: index + 1)
                                     .cardRow(top: 4, bottom: 4)
                             }
                             if detail.totalReplies > detail.replies.count {
@@ -150,7 +154,7 @@ struct ThreadView: View {
                     in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(alignment: .leading) {
             RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(Theme.accentGradient)
+                .fill(theme.accentGradient)
                 .frame(width: 5)
                 .padding(.vertical, 14)
                 .padding(.leading, 5)
@@ -164,6 +168,7 @@ struct ThreadView: View {
 }
 
 struct ReplyRowView: View {
+    @EnvironmentObject private var theme: ThemeStore
     let tid: Int
     let reply: Reply
     var highlighted: Bool = false
@@ -204,7 +209,7 @@ struct ReplyRowView: View {
             if let quoteUser = reply.quoteUsername, !reply.quoteBlocks.isEmpty {
                 HStack(alignment: .top, spacing: 10) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(Theme.accent.opacity(0.55))
+                        .fill(theme.accent.opacity(0.55))
                         .frame(width: 3)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("引用 \(quoteUser)")
@@ -223,26 +228,17 @@ struct ReplyRowView: View {
             ContentBlocksView(blocks: reply.blocks)
 
             HStack(spacing: 18) {
-                Label(reply.lightCount.formatted(),
-                      systemImage: reply.lightCount > 0 ? "lightbulb.fill" : "lightbulb")
-                    .foregroundStyle(reply.lightCount > 0 ? Theme.accent : Color.secondary)
+                CountLabel(value: reply.lightCount,
+                           systemImage: reply.lightCount > 0 ? "lightbulb.fill" : "lightbulb",
+                           color: reply.lightCount > 0 ? theme.accent : Color.secondary)
                 if reply.replyCount > 0 {
                     Button {
                         subRepliesTapTick += 1
                         showingSubReplies = true
                     } label: {
-                        HStack(spacing: 4) {
-                            Label(reply.replyCount.formatted(), systemImage: "bubble.right.fill")
-                            Text("查看回复")
-                            Image(systemName: "chevron.right")
-                                .font(.caption2.weight(.bold))
-                        }
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Theme.accent.opacity(0.12), in: Capsule())
+                        ViewRepliesCapsuleView(count: reply.replyCount, interactive: true)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.springyCard(scale: 0.93))
                     .accessibilityLabel("查看 \(reply.replyCount) 条回复")
                 } else {
                     Label("0", systemImage: "bubble.right")
@@ -318,6 +314,7 @@ struct SubRepliesView: View {
 }
 
 struct SubRepliesContentView: View {
+    @EnvironmentObject private var theme: ThemeStore
     let tid: Int
     let parent: Reply
     var showsDoneButton: Bool = false
@@ -350,8 +347,9 @@ struct SubRepliesContentView: View {
                                 ContentUnavailableView("暂无回复", systemImage: "bubble.right")
                                     .cardRow(top: 4, bottom: 4)
                             } else {
-                                ForEach(model.replies) { reply in
+                                ForEach(Array(model.replies.enumerated()), id: \.element.id) { index, reply in
                                     subReplyRow(reply)
+                                        .staggeredEntrance(id: "sub-\(tid)-\(parent.id)-\(reply.id)", index: index)
                                         .cardRow(top: 4, bottom: 4)
                                 }
                                 if model.hasMore {
@@ -398,7 +396,7 @@ struct SubRepliesContentView: View {
                 SubReplyRowView(reply: reply)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.springyCard)
         } else {
             SubReplyRowView(reply: reply)
         }
@@ -410,18 +408,12 @@ struct SubRepliesContentView: View {
         } label: {
             HStack {
                 Spacer()
-                if model.isLoadingMore {
-                    ProgressView()
-                } else {
-                    Label("加载更多回复", systemImage: "chevron.down")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Theme.accent)
-                }
+                LoadMoreCapsuleView(title: "加载更多回复", isLoading: model.isLoadingMore)
                 Spacer()
             }
-            .padding(.vertical, 6)
+            .padding(.vertical, 4)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.springyCard(scale: 0.97))
         .onAppear {
             Task { await loadMoreWithHaptic() }
         }
@@ -438,6 +430,7 @@ struct SubRepliesContentView: View {
 
 /// Compact native row for one sub-reply inside the sheet.
 struct SubReplyRowView: View {
+    @EnvironmentObject private var theme: ThemeStore
     let reply: Reply
 
     var body: some View {
@@ -460,7 +453,7 @@ struct SubReplyRowView: View {
             if let quoteUser = reply.quoteUsername, !reply.quoteBlocks.isEmpty {
                 HStack(alignment: .top, spacing: 10) {
                     RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(Theme.accent.opacity(0.55))
+                        .fill(theme.accent.opacity(0.55))
                         .frame(width: 3)
                     VStack(alignment: .leading, spacing: 4) {
                         Text("引用 \(quoteUser)")
@@ -479,17 +472,11 @@ struct SubReplyRowView: View {
             ContentBlocksView(blocks: reply.blocks)
 
             HStack(spacing: 18) {
-                Label(reply.lightCount.formatted(),
-                      systemImage: reply.lightCount > 0 ? "lightbulb.fill" : "lightbulb")
-                    .foregroundStyle(reply.lightCount > 0 ? Theme.accent : Color.secondary)
+                CountLabel(value: reply.lightCount,
+                           systemImage: reply.lightCount > 0 ? "lightbulb.fill" : "lightbulb",
+                           color: reply.lightCount > 0 ? theme.accent : Color.secondary)
                 if reply.replyCount > 0 {
-                    HStack(spacing: 4) {
-                        Label(reply.replyCount.formatted(), systemImage: "bubble.right.fill")
-                        Text("查看回复")
-                        Image(systemName: "chevron.right")
-                            .font(.caption2.weight(.bold))
-                    }
-                    .foregroundStyle(Theme.accent)
+                    ViewRepliesCapsuleView(count: reply.replyCount)
                 }
                 Spacer()
             }

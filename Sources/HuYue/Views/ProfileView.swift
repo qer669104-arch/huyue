@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ProfileView: View {
+    @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var settings: SettingsStore
     @State private var cookieInput = ""
@@ -15,6 +16,7 @@ struct ProfileView: View {
             List {
                 Section {
                     headerCard
+                        .staggeredEntrance(id: "profile-header", index: 0)
                         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 6, trailing: 16))
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
@@ -62,7 +64,7 @@ struct ProfileView: View {
                             cookieInput = ""
                         } label: {
                             HStack(spacing: 12) {
-                                IconTileView(systemImage: "key.fill", color: Theme.accent)
+                                IconTileView(systemImage: "key.fill", color: theme.accent)
                                 Text("保存 Cookie")
                                     .foregroundStyle(.primary)
                             }
@@ -91,6 +93,8 @@ struct ProfileView: View {
                             Text("\(Int(settings.fontScale * 100))%")
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
+                                .contentTransition(.numericText())
+                                .animation(Motion.snappy, value: settings.fontScale)
                         }
                         Slider(value: $settings.fontScale, in: 0.85...1.3, step: 0.05) { editing in
                             if !editing { sliderTick += 1 }
@@ -126,13 +130,28 @@ struct ProfileView: View {
                         .pickerStyle(.segmented)
                         .labelsHidden()
                     }
+                    NavigationLink {
+                        ThemeColorPickerView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "paintpalette.fill", color: theme.accent)
+                            Text("主题色")
+                            Spacer()
+                            Circle()
+                                .fill(theme.accent)
+                                .frame(width: 22, height: 22)
+                                .overlay(Circle().strokeBorder(Color.primary.opacity(0.08), lineWidth: 1))
+                            Text(theme.currentPresetName ?? "自定义")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
                 } header: {
                     Text("外观")
                 }
 
                 Section {
                     HStack(spacing: 12) {
-                        IconTileView(systemImage: "basketball.fill", color: Theme.accent)
+                        IconTileView(systemImage: "basketball.fill", color: theme.accent)
                         Text("应用")
                         Spacer()
                         Text("虎阅 1.0")
@@ -172,7 +191,7 @@ struct ProfileView: View {
                 .font(.system(size: 44))
                 .foregroundStyle(.white)
                 .frame(width: 64, height: 64)
-                .background(Color.white.opacity(0.22), in: Circle())
+                .liquidGlass(in: Circle(), tint: Color.white.opacity(0.18))
             VStack(alignment: .leading, spacing: 4) {
                 Text(session.isLoggedIn ? "已登录" : "游客模式")
                     .font(.title3.bold())
@@ -185,8 +204,120 @@ struct ProfileView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.accentGradient,
+        .background(theme.accentGradient,
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: Theme.accent.opacity(0.35), radius: 12, x: 0, y: 6)
+        .shadow(color: theme.accent.opacity(0.35), radius: 12, x: 0, y: 6)
+    }
+}
+
+/// Native theme-color picker: preset swatches plus a system ColorPicker
+/// for a fully custom color. Applies live via ThemeStore.
+struct ThemeColorPickerView: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @State private var customColor: Color = Color(hex: ThemeStore.defaultHex)!
+    @State private var pickTick = 0
+
+    private let columns = [GridItem(.adaptive(minimum: 64), spacing: 16)]
+
+    var body: some View {
+        List {
+            Section {
+                LazyVGrid(columns: columns, spacing: 18) {
+                    ForEach(ThemeStore.presets) { preset in
+                        Button {
+                            pickTick += 1
+                            withAnimation(Motion.elegant) {
+                                theme.themeColorHex = preset.hex
+                            }
+                            customColor = preset.color
+                        } label: {
+                            VStack(spacing: 6) {
+                                ZStack {
+                                    Circle()
+                                        .fill(preset.color)
+                                        .frame(width: 46, height: 46)
+                                    if isSelected(preset.hex) {
+                                        Color.clear
+                                            .frame(width: 46, height: 46)
+                                            .liquidGlass(in: Circle())
+                                    }
+                                    if isSelected(preset.hex) {
+                                        Image(systemName: "checkmark")
+                                            .font(.headline.weight(.bold))
+                                            .foregroundStyle(.white)
+                                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                                    }
+                                }
+                                .scaleEffect(isSelected(preset.hex) ? 1.1 : 1)
+                                .animation(Motion.springy, value: isSelected(preset.hex))
+                                .overlay(
+                                    Circle().strokeBorder(
+                                        isSelected(preset.hex) ? preset.color.opacity(0.45) : Color.primary.opacity(0.06),
+                                        lineWidth: isSelected(preset.hex) ? 3 : 1)
+                                    .padding(-4)
+                                )
+                                Text(preset.name)
+                                    .font(.caption)
+                                    .foregroundStyle(.primary)
+                            }
+                        }
+                        .buttonStyle(.springyCard(scale: 0.9))
+                        .accessibilityLabel(preset.name)
+                    }
+                }
+                .padding(.vertical, 6)
+            } header: {
+                Text("预设颜色")
+            }
+
+            Section {
+                ColorPicker("自定义颜色", selection: $customColor, supportsOpacity: false)
+                    .onChange(of: customColor) { _, newValue in
+                        let hex = newValue.hexString
+                        if hex.caseInsensitiveCompare(theme.themeColorHex) != .orderedSame {
+                            withAnimation(Motion.snappy) {
+                                theme.themeColorHex = hex
+                            }
+                        }
+                    }
+                if theme.currentPresetName == nil {
+                    HStack(spacing: 12) {
+                        Circle()
+                            .fill(theme.accent)
+                            .frame(width: 22, height: 22)
+                        Text("当前为自定义颜色 #\(theme.themeColorHex)")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("自定义")
+            } footer: {
+                Text("主题色会立即应用到标签栏、按钮、横幅和徽章；直播、热帖等提示色保持不变。")
+            }
+
+            if theme.themeColorHex.caseInsensitiveCompare(ThemeStore.defaultHex) != .orderedSame {
+                Section {
+                    Button("恢复默认虎扑橙") {
+                        pickTick += 1
+                        withAnimation(Motion.elegant) {
+                            theme.themeColorHex = ThemeStore.defaultHex
+                        }
+                        customColor = Color(hex: ThemeStore.defaultHex)!
+                    }
+                }
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .background(Theme.groupedBackground)
+        .navigationTitle("主题色")
+        .navigationBarTitleDisplayMode(.inline)
+        .haptic(.selection, trigger: pickTick)
+        .onAppear { customColor = theme.accent }
+    }
+
+    private func isSelected(_ hex: String) -> Bool {
+        hex.caseInsensitiveCompare(theme.themeColorHex) == .orderedSame
     }
 }

@@ -178,7 +178,17 @@ final class HupuAPI {
         let author = Self.dict(basic["author"])
 
         let title = Self.str(desc["title"]) ?? "帖子详情"
-        let blocks = Self.parseHTML(Self.str(desc["desc"]) ?? "")
+        var blocks = Self.parseHTML(Self.str(desc["desc"]) ?? "")
+        // Video threads carry the video outside the HTML desc (which is
+        // often just "<p></p>" or a short caption): threadData.data
+        // .video_info = {src (signed mp4), img (poster), duration,
+        // width, height}. Verified guest-accessible 2026-12-18; the
+        // stream needs no Referer/UA headers and supports range
+        // requests, so AVPlayer plays it directly.
+        if let video = Self.parseVideoInfo(threadData["video_info"]),
+           !blocks.contains(.video(video)) {
+            blocks.insert(.video(video), at: 0)
+        }
 
         let repliesData = Self.dict(props["initialRepliesData"])
         let light = Self.array(repliesData["lightReplies"]).compactMap { Self.parseReply($0) }
@@ -262,24 +272,60 @@ final class HupuAPI {
 
     // MARK: - HTML content parsing
 
-    /// Splits Hupu post HTML into ordered text / image blocks.
+    /// Parses a `video_info` dictionary (threadData.data.video_info).
+    static func parseVideoInfo(_ raw: Any?) -> VideoInfo? {
+        let info = dict(raw)
+        guard let src = str(info["src"]), let streamURL = url(src) else { return nil }
+        return VideoInfo(
+            url: streamURL,
+            posterURL: url(info["img"]) ?? url(info["cover_url"]),
+            durationSeconds: int(info["duration"]),
+            width: int(info["width"]),
+            height: int(info["height"])
+        )
+    }
+
+    /// Splits Hupu post HTML into ordered text / image / video blocks.
+    /// OP videos usually arrive via video_info (see fetchThread), but
+    /// replies can embed <video> tags, so handle those here too — this
+    /// covers replies and sub-replies through the same path.
     static func parseHTML(_ html: String) -> [ContentBlock] {
         guard !html.isEmpty else { return [] }
         var blocks: [ContentBlock] = []
         var rest = html
-        let imgPattern = "<img[^>]*>"
-        while let range = rest.range(of: imgPattern, options: .regularExpression) {
+        let mediaPattern = "<img[^>]*>|<video[^>]*>(?:[\\s\\S]*?</video>)?"
+        while let range = rest.range(of: mediaPattern, options: [.regularExpression, .caseInsensitive]) {
             let before = String(rest[..<range.lowerBound])
             appendText(before, to: &blocks)
             let tag = String(rest[range])
-            if let src = attribute("data-origin", in: tag) ?? attribute("src", in: tag),
-               let url = url(src) {
+            if tag.lowercased().hasPrefix("<video") {
+                let src = attribute("src", in: tag)
+                    ?? attribute("data-src", in: tag)
+                    ?? sourceAttribute(in: tag)
+                if let src, let streamURL = url(src) {
+                    blocks.append(.video(VideoInfo(
+                        url: streamURL,
+                        posterURL: attribute("poster", in: tag).flatMap { url($0) },
+                        durationSeconds: nil,
+                        width: attribute("width", in: tag).flatMap { Int($0) },
+                        height: attribute("height", in: tag).flatMap { Int($0) }
+                    )))
+                }
+            } else if let src = attribute("data-origin", in: tag) ?? attribute("src", in: tag),
+                      let url = url(src) {
                 blocks.append(.image(url))
             }
             rest = String(rest[range.upperBound...])
         }
         appendText(rest, to: &blocks)
         return blocks
+    }
+
+    /// src of a nested <source> element inside a <video>…</video> chunk.
+    private static func sourceAttribute(in tag: String) -> String? {
+        guard let range = tag.range(of: "<source[^>]*>",
+                                    options: [.regularExpression, .caseInsensitive]) else { return nil }
+        return attribute("src", in: String(tag[range]))
     }
 
     private static func appendText(_ html: String, to blocks: inout [ContentBlock]) {
@@ -368,7 +414,11 @@ final class HupuAPI {
                     isCompleted: status == "COMPLETED",
                     startDate: start,
                     introduction: Self.str(m["matchIntroduction"]),
-                    scoreCountText: Self.str(m["scoreCountText"])
+                    scoreCountText: Self.str(m["scoreCountText"]),
+                    scoreBizType: Self.str(Self.dict(m["scoreItemKey"])["outBizType"]),
+                    scoreBizNo: Self.str(Self.dict(m["scoreItemKey"])["outBizNo"]),
+                    homeTeamId: Self.str(home["memberId"]),
+                    awayTeamId: Self.str(away["memberId"])
                 )
             }
             guard !matches.isEmpty else { return nil }
@@ -378,13 +428,170 @@ final class HupuAPI {
         return result
     }
 
-    // MARK: - Matches: player ratings
+    // MARK: - Matches: player ratings & comments (score tree)
+
+    /// Verified guest-accessible 2026-12-18 against a finished NBA match
+    /// 开拓者 108:100 步行者， basketball_match/9291: the official H5
+    /// score page (bbs-genericscore) talks to
+    /// games.mobileapi.hupu.com/1/8.0.99/bplcommentapi. The match node
+    /// itself cannot be commented on; each player/coach/referee child
+    /// node carries scoreAvg, scorePersonCount, commentCount and its own
+    /// comment list. Cookie header is attached by get() when signed in.
+    private static let scoreAPIBase =
+        "https://games.mobileapi.hupu.com/1/8.0.99/bplcommentapi"
+
+    private func scoreAPI(_ path: String, _ query: [URLQueryItem]) async throws -> [String: Any] {
+        var components = URLComponents(string: Self.scoreAPIBase + path)!
+        components.queryItems = query
+        let root = try await getJSON(components.url!)
+        guard Self.int(root["code"]) == 1 else {
+            throw AppError.network(Self.str(root["msg"]) ?? "评分接口返回异常")
+        }
+        return root
+    }
+
+    private struct ScoreNode {
+        let bizType: String
+        let bizNo: String
+        let name: String
+        let scoreAvg: Double?
+        let scoreCount: Int
+        let commentCount: Int
+        let avatarURL: URL?
+        let detailText: String?
+        let teamId: String?
+        let type: String?
+        let hotComment: String?
+    }
+
+    private func fetchScoreChildren(bizType: String, bizNo: String) async throws -> [ScoreNode] {
+        var nodes: [ScoreNode] = []
+        var page = 1
+        var total = Int.max
+        while nodes.count < total && page <= 3 {
+            let root = try await scoreAPI("/bpl/score_tree/getCurAndSubNodeByBizKey", [
+                URLQueryItem(name: "relation", value: "CHILD"),
+                URLQueryItem(name: "page", value: String(page)),
+                URLQueryItem(name: "pageSize", value: "50"),
+                URLQueryItem(name: "outBizType", value: bizType),
+                URLQueryItem(name: "outBizNo", value: bizNo)
+            ])
+            let pageResult = Self.dict(Self.dict(root["data"])["pageResult"])
+            total = Self.int(pageResult["totalCount"]) ?? 0
+            let rows = Self.array(pageResult["data"])
+            if rows.isEmpty { break }
+            nodes.append(contentsOf: rows.compactMap { Self.parseScoreNode($0) })
+            page += 1
+        }
+        return nodes
+    }
+
+    private static func parseScoreNode(_ raw: Any) -> ScoreNode? {
+        let node = dict(dict(raw)["node"])
+        guard let bizType = str(node["bizType"]),
+              let bizNo = str(node["bizId"]),
+              let name = str(node["name"]) else { return nil }
+        let info = dict(node["infoJson"])
+        func infoFirst(_ key: String) -> String? {
+            if let list = info[key] as? [Any] { return str(list.first) }
+            return str(info[key])
+        }
+        let desc = infoFirst("desc")
+        let count = int(node["scorePersonCount"]) ?? 0
+        var detailParts: [String] = []
+        if let desc, !desc.isEmpty { detailParts.append(desc) }
+        if count > 0 { detailParts.append("\(count.formatted()) 人评分") }
+        let hot = array(node["hotCommentModels"]).first
+            .map { str(dict($0)["commentContent"]) } ?? nil
+        return ScoreNode(
+            bizType: bizType,
+            bizNo: bizNo,
+            name: name,
+            scoreAvg: double(node["scoreAvg"]),
+            scoreCount: count,
+            commentCount: int(node["commentCount"]) ?? 0,
+            avatarURL: url(array(node["image"]).first),
+            detailText: detailParts.isEmpty ? nil : detailParts.joined(separator: " · "),
+            teamId: infoFirst("teamId"),
+            type: infoFirst("type"),
+            hotComment: hot
+        )
+    }
+
+    private func rating(from node: ScoreNode, matchId: String) -> PlayerRating {
+        PlayerRating(
+            id: "\(matchId)-\(node.bizType)-\(node.bizNo)",
+            name: node.name,
+            scoreText: node.scoreAvg.map { String(format: "%.1f", $0) } ?? "—",
+            scoreValue: node.scoreAvg,
+            detailText: node.detailText,
+            bizType: node.bizType,
+            bizNo: node.bizNo,
+            avatarURL: node.avatarURL,
+            commentCount: node.commentCount,
+            hotComment: node.hotComment
+        )
+    }
 
     func fetchRatings(match: Match) async throws -> [TeamRatings] {
+        if let bizType = match.scoreBizType, let bizNo = match.scoreBizNo {
+            let teams = try await fetchScoreTreeRatings(match: match, bizType: bizType, bizNo: bizNo)
+            if !teams.isEmpty { return teams }
+        }
         if match.league == .lol {
             return try await fetchLolRatings(match: match)
         }
-        return try await fetchCommonRatings(match: match)
+        throw AppError.empty("这场比赛暂无评分数据")
+    }
+
+    private func fetchScoreTreeRatings(match: Match, bizType: String, bizNo: String) async throws -> [TeamRatings] {
+        let children = try await fetchScoreChildren(bizType: bizType, bizNo: bizNo)
+        guard !children.isEmpty else { return [] }
+
+        // Esports brackets nest one level deeper (match -> map/BO -> players):
+        // children with no scores at all are containers, drill into each.
+        if children.allSatisfy({ $0.scoreCount == 0 }) && children.count <= 8 {
+            var sections: [TeamRatings] = []
+            for container in children {
+                let players = try await fetchScoreChildren(bizType: container.bizType, bizNo: container.bizNo)
+                let rated = players.filter { $0.scoreCount > 0 || $0.commentCount > 0 }
+                if !rated.isEmpty {
+                    sections.append(TeamRatings(
+                        id: "\(match.id)-\(container.bizType)-\(container.bizNo)",
+                        teamName: container.name,
+                        players: rated.map { rating(from: $0, matchId: match.id) }
+                    ))
+                }
+            }
+            return sections
+        }
+
+        let home = children.filter { $0.teamId != nil && $0.teamId == match.homeTeamId }
+        let away = children.filter { $0.teamId != nil && $0.teamId == match.awayTeamId }
+        let rest = children.filter { node in
+            node.teamId == nil || (node.teamId != match.homeTeamId && node.teamId != match.awayTeamId)
+        }
+        var teams: [TeamRatings] = []
+        if !home.isEmpty {
+            teams.append(TeamRatings(id: "\(match.id)-home", teamName: match.homeName,
+                                     players: home.map { rating(from: $0, matchId: match.id) }))
+        }
+        if !away.isEmpty {
+            teams.append(TeamRatings(id: "\(match.id)-away", teamName: match.awayName,
+                                     players: away.map { rating(from: $0, matchId: match.id) }))
+        }
+        if home.isEmpty && away.isEmpty {
+            // Unknown team mapping: keep server order in one section.
+            let rated = children.filter { $0.scoreCount > 0 || $0.commentCount > 0 }
+            if !rated.isEmpty {
+                teams.append(TeamRatings(id: "\(match.id)-all", teamName: "全部评分",
+                                         players: rated.map { rating(from: $0, matchId: match.id) }))
+            }
+        } else if !rest.isEmpty {
+            teams.append(TeamRatings(id: "\(match.id)-staff", teamName: "教练与裁判",
+                                     players: rest.map { rating(from: $0, matchId: match.id) }))
+        }
+        return teams
     }
 
     private func fetchLolRatings(match: Match) async throws -> [TeamRatings] {
@@ -424,56 +631,93 @@ final class HupuAPI {
         return teams
     }
 
-    /// Best-effort: this endpoint currently returns a null result in guest
-    /// testing, but the response shape below is the documented one; parsing
-    /// is tolerant so it lights up if/when data flows again.
-    private func fetchCommonRatings(match: Match) async throws -> [TeamRatings] {
-        var components = URLComponents(string: "https://match-api.hupu.com/1/8.2.58/matchallapi/queryMatchAllScoreInfo")!
-        components.queryItems = [
-            URLQueryItem(name: "businessType", value: "common_match"),
-            URLQueryItem(name: "matchId", value: match.id)
-        ]
-        let root = try await getJSON(components.url!)
-        guard let result = root["result"] as? [String: Any] else {
-            throw AppError.empty("这场比赛暂无评分数据（接口未返回）")
-        }
-        let basics = Self.array(result["memberBasicInfos"])
-        let scoreRows = Self.array(result["memberScoreInfos"])
-        var teams: [TeamRatings] = []
-        for index in 0..<max(basics.count, scoreRows.count, 2) {
-            let basic = index < basics.count ? Self.dict(basics[index]) : [:]
-            let fallbackName = index == 0 ? match.homeName : match.awayName
-            var players: [PlayerRating] = []
-            if index < scoreRows.count {
-                collectPlayers(Self.dict(scoreRows[index]), matchId: match.id, into: &players)
-            }
-            if !players.isEmpty {
-                teams.append(TeamRatings(
-                    id: "\(match.id)-team\(index)",
-                    teamName: Self.str(basic["memberName"]) ?? fallbackName,
-                    players: players
-                ))
-            }
-        }
-        if teams.isEmpty { throw AppError.empty("这场比赛暂无评分数据") }
-        return teams
+    // MARK: - Matches: comments
+
+    struct MatchCommentPage {
+        let comments: [MatchComment]
+        let cursor: Int64?
+        let hasMore: Bool
+        let total: Int
     }
 
-    private func collectPlayers(_ node: [String: Any], matchId: String, into players: inout [PlayerRating]) {
-        if let name = Self.str(node["memberName"]) ?? Self.str(node["playerName"]),
-           let score = Self.str(node["memberAllAvgScore"]) ?? Self.str(node["playerScore"]) {
-            players.append(PlayerRating(
-                id: "\(matchId)-\(name)-\(players.count)",
-                name: name,
-                scoreText: score,
-                scoreValue: Double(score),
-                detailText: Self.str(node["memberScoreCount"]).map { "\($0) 人评分" }
-            ))
+    /// Latest comments under one score node. Cursor is the publishTime
+    /// (ms) returned by the previous page; nil starts from now.
+    func fetchMatchComments(bizType: String, bizNo: String, cursor: Int64?) async throws -> MatchCommentPage {
+        let publishTime = cursor ?? Int64(Date().timeIntervalSince1970 * 1000)
+        let root = try await scoreAPI("/bpl/comment/list/primarySingleRow", [
+            URLQueryItem(name: "publishTime", value: String(publishTime)),
+            URLQueryItem(name: "order", value: "desc"),
+            URLQueryItem(name: "outBizNo", value: bizNo),
+            URLQueryItem(name: "outBizType", value: bizType),
+            URLQueryItem(name: "clientCode", value: ""),
+            URLQueryItem(name: "cid", value: "")
+        ])
+        return Self.parseCommentPage(root)
+    }
+
+    /// Hottest （亮了） comments under one score node (top 5, no paging).
+    func fetchHotMatchComments(bizType: String, bizNo: String) async throws -> [MatchComment] {
+        let root = try await scoreAPI("/bpl/comment/list/primarySingleRow/hottest", [
+            URLQueryItem(name: "outBizType", value: bizType),
+            URLQueryItem(name: "outBizNo", value: bizNo),
+            URLQueryItem(name: "clientCode", value: ""),
+            URLQueryItem(name: "cid", value: "")
+        ])
+        return Self.array(root["data"]).compactMap { Self.parseMatchComment($0) }
+    }
+
+    /// Replies to one comment （楼中楼）, latest first, cursor-paged.
+    func fetchSubMatchComments(bizType: String, bizNo: String,
+                               parentCommentId: String, cursor: Int64?) async throws -> MatchCommentPage {
+        let publishTime = cursor ?? Int64(Date().timeIntervalSince1970 * 1000)
+        let root = try await scoreAPI("/bpl/comment/list/primarySingleRow/subCommentList", [
+            URLQueryItem(name: "publishTime", value: String(publishTime)),
+            URLQueryItem(name: "outBizNo", value: bizNo),
+            URLQueryItem(name: "outBizType", value: bizType),
+            URLQueryItem(name: "queryType", value: "latest"),
+            URLQueryItem(name: "parentCommentId", value: parentCommentId),
+            URLQueryItem(name: "pageSize", value: "20"),
+            URLQueryItem(name: "clientCode", value: ""),
+            URLQueryItem(name: "cid", value: "")
+        ])
+        return Self.parseCommentPage(root)
+    }
+
+    private static func parseCommentPage(_ root: [String: Any]) -> MatchCommentPage {
+        let data = dict(root["data"])
+        let comments = array(data["comments"]).compactMap { parseMatchComment($0) }
+        let cursorValue = (dict(data["cursor"])["publishTime"] as? NSNumber)?.int64Value
+        return MatchCommentPage(
+            comments: comments,
+            cursor: cursorValue,
+            hasMore: (data["hasMore"] as? Bool) ?? false,
+            total: int(data["commentCount"]) ?? comments.count
+        )
+    }
+
+    static func parseMatchComment(_ raw: Any) -> MatchComment? {
+        let c = dict(raw)
+        guard let id = str(c["commentId"]) else { return nil }
+        let images: [URL] = array(c["commentContentImages"]).compactMap { item in
+            let entry = dict(item)
+            guard str(entry["commentContentType"]) == "IMAGE" else { return nil }
+            return url(entry["commentContent"])
         }
-        for key in ["children", "subNodes", "playerInfos", "members", "list"] {
-            for child in Self.array(node[key]) {
-                collectPlayers(Self.dict(child), matchId: matchId, into: &players)
-            }
-        }
+        let parentId = str(c["parentCommentId"])
+        let hasParent = parentId != nil && parentId != "0"
+        return MatchComment(
+            id: id,
+            username: str(c["commentUserName"]) ?? "虎扑JR",
+            avatarURL: url(c["commentUserHeadImg"]),
+            content: decodeEntities(str(c["commentContent"]) ?? ""),
+            imageURLs: images,
+            lightCount: int(c["lightCount"]) ?? 0,
+            subCommentCount: int(c["subCommentCount"]) ?? 0,
+            score: int(c["score"]) ?? 0,
+            dateText: str(c["commentDate"]),
+            ipLocation: str(c["ipLocation"]),
+            parentUsername: hasParent ? str(c["parentCommentUserName"]) : nil,
+            parentContent: hasParent ? str(c["parentCommentContent"]).map { decodeEntities($0) } : nil
+        )
     }
 }

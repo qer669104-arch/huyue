@@ -25,13 +25,26 @@ struct ThreadSummary: Identifiable, Hashable {
     var url: URL { URL(string: "https://m.hupu.com/bbs/\(id).html")! }
 }
 
+/// A playable video embedded in post content. `url` is a signed mp4
+/// stream (auth_key expires after a few hours, but it is re-fetched
+/// fresh every time the thread page loads).
+struct VideoInfo: Hashable {
+    let url: URL
+    let posterURL: URL?
+    let durationSeconds: Int?
+    let width: Int?
+    let height: Int?
+}
+
 enum ContentBlock: Identifiable, Hashable {
     case text(String)
     case image(URL)
+    case video(VideoInfo)
     var id: String {
         switch self {
         case .text(let s): return "t:" + s
         case .image(let u): return "i:" + u.absoluteString
+        case .video(let v): return "v:" + v.url.absoluteString
         }
     }
 }
@@ -100,6 +113,12 @@ struct Match: Identifiable, Hashable {
     let startDate: Date?
     let introduction: String?
     let scoreCountText: String?
+    /// Score-tree key from the schedule payload (`scoreItemKey`), e.g.
+    /// basketball_match / 9291. Ratings and comments hang off this node.
+    let scoreBizType: String?
+    let scoreBizNo: String?
+    let homeTeamId: String?
+    let awayTeamId: String?
 }
 
 struct PlayerRating: Identifiable, Hashable {
@@ -108,6 +127,29 @@ struct PlayerRating: Identifiable, Hashable {
     let scoreText: String
     let scoreValue: Double?
     let detailText: String?
+    /// Score-tree node key for this player; comments live under it.
+    var bizType: String? = nil
+    var bizNo: String? = nil
+    var avatarURL: URL? = nil
+    var commentCount: Int = 0
+    var hotComment: String? = nil
+}
+
+/// One comment under a score-tree node (player / coach / referee).
+struct MatchComment: Identifiable, Hashable {
+    let id: String            // commentId
+    let username: String
+    let avatarURL: URL?
+    let content: String
+    let imageURLs: [URL]
+    let lightCount: Int
+    let subCommentCount: Int
+    /// The score this commenter gave the player (0 = none).
+    let score: Int
+    let dateText: String?
+    let ipLocation: String?
+    let parentUsername: String?
+    let parentContent: String?
 }
 
 struct TeamRatings: Identifiable, Hashable {

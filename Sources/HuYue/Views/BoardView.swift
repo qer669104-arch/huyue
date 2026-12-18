@@ -64,12 +64,14 @@ struct BoardView: View {
             } else {
                 List {
                     boardHeader
+                        .staggeredEntrance(id: "board-header-\(board.id)", index: 0)
                         .cardRow(top: 8, bottom: 6)
 
-                    ForEach(model.threads) { thread in
+                    ForEach(Array(model.threads.enumerated()), id: \.element.id) { index, thread in
                         CardLink(selection: $selectedThread, value: thread) {
                             ThreadRowView(thread: thread)
                         }
+                        .staggeredEntrance(id: "board-thread-\(thread.id)", index: index + 1)
                         .cardRow(top: 4, bottom: 4)
                         .onAppear {
                             if thread.id == model.threads.last?.id {
@@ -87,6 +89,10 @@ struct BoardView: View {
                         HStack {
                             Spacer()
                             ProgressView()
+                                .controlSize(.small)
+                                .padding(.horizontal, 18)
+                                .padding(.vertical, 9)
+                                .liquidGlassCapsule()
                             Spacer()
                         }
                         .cardRow(top: 8, bottom: 12)
@@ -145,6 +151,7 @@ struct BoardView: View {
 }
 
 struct ThreadRowView: View {
+    @EnvironmentObject private var theme: ThemeStore
     let thread: ThreadSummary
 
     private var isHot: Bool { thread.replies >= 200 || thread.recommendNum >= 1000 }
@@ -187,11 +194,12 @@ struct ThreadRowView: View {
 
             // Meta line
             HStack(spacing: 16) {
-                Label(thread.recommendNum.formatted(),
-                      systemImage: thread.recommendNum > 0 ? "hand.thumbsup.fill" : "hand.thumbsup")
-                    .foregroundStyle(thread.recommendNum >= 100 ? Theme.accent : Color.secondary)
-                Label(thread.replies.formatted(), systemImage: "bubble.right.fill")
-                    .foregroundStyle(thread.replies >= 200 ? Color.red : Color.secondary)
+                CountLabel(value: thread.recommendNum,
+                           systemImage: thread.recommendNum > 0 ? "hand.thumbsup.fill" : "hand.thumbsup",
+                           color: thread.recommendNum >= 100 ? theme.accent : Color.secondary)
+                CountLabel(value: thread.replies,
+                           systemImage: "bubble.right.fill",
+                           color: thread.replies >= 200 ? Color.red : Color.secondary)
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))

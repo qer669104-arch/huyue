@@ -314,7 +314,7 @@ struct LiveDotView: View {
 /// so the design reads the same everywhere. Tint follows the theme
 /// accent at call sites. Content padding must be applied before
 /// this modifier (it replaces the old `.background(..., in:)`).
-private struct LiquidGlassModifier<S: Shape>: ViewModifier {
+private struct LiquidGlassModifier<S: InsettableShape>: ViewModifier {
     let shape: S
     var tint: Color? = nil
     var interactive: Bool = false
@@ -354,7 +354,7 @@ extension View {
     /// Liquid Glass in an arbitrary shape (iOS 26 native, material
     /// fallback below). `interactive` adds the system's touch
     /// response for tappable elements; keep it off for static badges.
-    func liquidGlass<S: Shape>(in shape: S,
+    func liquidGlass<S: InsettableShape>(in shape: S,
                                 tint: Color? = nil,
                                 interactive: Bool = false) -> some View {
         modifier(LiquidGlassModifier(shape: shape, tint: tint, interactive: interactive))
@@ -748,7 +748,7 @@ struct ContentBlocksView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(blocks) { block in
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .text(let text):
                     Text(text)

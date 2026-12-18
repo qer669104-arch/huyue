@@ -21,6 +21,7 @@ final class ForumHomeViewModel: ObservableObject {
 }
 
 struct ForumHomeView: View {
+    @EnvironmentObject private var theme: ThemeStore
     @StateObject private var model = ForumHomeViewModel()
     @State private var selectedBoard: Board?
     @State private var refreshSuccessTick = 0
@@ -38,14 +39,16 @@ struct ForumHomeView: View {
                 } else {
                     List {
                         headerBanner
+                            .staggeredEntrance(id: "forum-banner", index: 0)
                             .cardRow(top: 8, bottom: 6)
 
                         ForEach(model.categories) { category in
                             Section {
-                                ForEach(category.boards) { board in
+                                ForEach(Array(category.boards.enumerated()), id: \.element.id) { index, board in
                                     CardLink(selection: $selectedBoard, value: board) {
                                         BoardRowView(board: board)
                                     }
+                                    .staggeredEntrance(id: "forum-board-\(board.id)", index: index + 1)
                                     .cardRow(top: 4, bottom: 4)
                                 }
                             } header: {
@@ -87,8 +90,8 @@ struct ForumHomeView: View {
                 .font(.system(size: 30, weight: .semibold))
                 .foregroundStyle(.white)
                 .frame(width: 56, height: 56)
-                .background(Color.white.opacity(0.22),
-                            in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous),
+                             tint: Color.white.opacity(0.18))
             VStack(alignment: .leading, spacing: 3) {
                 Text("虎阅")
                     .font(.title2.bold())
@@ -101,9 +104,9 @@ struct ForumHomeView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.accentGradient,
+        .background(theme.accentGradient,
                     in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-        .shadow(color: Theme.accent.opacity(0.35), radius: 12, x: 0, y: 6)
+        .shadow(color: theme.accent.opacity(0.35), radius: 12, x: 0, y: 6)
     }
 
     private func categoryIcon(for name: String) -> String {

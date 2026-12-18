@@ -35,12 +35,19 @@ struct MatchListView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                Picker("联赛", selection: $league) {
+                Picker("联赛", selection: Binding(
+                    get: { league },
+                    set: { newValue in
+                        withAnimation(Motion.elegant) { league = newValue }
+                    }
+                )) {
                     ForEach(League.allCases) { item in
                         Text(item.title).tag(item)
                     }
                 }
                 .pickerStyle(.segmented)
+                .padding(6)
+                .liquidGlass(in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
 
@@ -56,10 +63,11 @@ struct MatchListView: View {
                             List {
                                 ForEach(model.days) { day in
                                     Section {
-                                        ForEach(day.matches) { match in
+                                        ForEach(Array(day.matches.enumerated()), id: \.element.id) { index, match in
                                             CardLink(selection: $selectedMatch, value: match) {
                                                 MatchRowView(match: match)
                                             }
+                                            .staggeredEntrance(id: "match-\(match.id)", index: index)
                                             .cardRow(top: 4, bottom: 4)
                                         }
                                     } header: {
@@ -79,6 +87,9 @@ struct MatchListView: View {
                         }
                     }
                 }
+                .id(league)
+                .transition(.opacity)
+                .animation(Motion.elegant, value: league)
             }
             .background(Theme.groupedBackground)
             .navigationTitle("赛事")
@@ -121,6 +132,7 @@ struct MatchListView: View {
 /// Status pill: finished = gray, live (started, not finished) = red dot,
 /// upcoming = accent soft.
 struct MatchStatusPill: View {
+    @EnvironmentObject private var theme: ThemeStore
     let match: Match
     var onGradient: Bool = false
 
@@ -132,9 +144,7 @@ struct MatchStatusPill: View {
     var body: some View {
         HStack(spacing: 4) {
             if isLive {
-                Circle()
-                    .fill(onGradient ? Color.white : Color.red)
-                    .frame(width: 6, height: 6)
+                LiveDotView(color: onGradient ? Color.white : Color.red)
             }
             Text(match.statusText)
                 .font(.caption2.weight(.semibold))
@@ -142,23 +152,24 @@ struct MatchStatusPill: View {
         .foregroundStyle(foreground)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .background(background, in: Capsule())
+        .liquidGlassCapsule(tint: background)
     }
 
     private var foreground: Color {
         if onGradient { return .white }
         if match.isCompleted { return .secondary }
-        return isLive ? Color.red : Theme.accent
+        return isLive ? Color.red : theme.accent
     }
 
     private var background: Color {
         if onGradient { return Color.white.opacity(0.22) }
         if match.isCompleted { return Color.secondary.opacity(0.12) }
-        return isLive ? Color.red.opacity(0.12) : Theme.accent.opacity(0.13)
+        return isLive ? Color.red.opacity(0.12) : theme.accent.opacity(0.13)
     }
 }
 
 struct MatchRowView: View {
+    @EnvironmentObject private var theme: ThemeStore
     let match: Match
 
     var body: some View {
@@ -188,7 +199,7 @@ struct MatchRowView: View {
                 HStack(spacing: 8) {
                     Label(count, systemImage: "star.fill")
                         .font(.caption.weight(.medium))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(theme.accent)
                     Spacer()
                     Text("看评分")
                         .font(.caption.weight(.medium))
@@ -219,6 +230,8 @@ struct MatchRowView: View {
             Text(score ?? "—")
                 .font(.title3.weight(.bold))
                 .monospacedDigit()
+                .contentTransition(.numericText())
+                .animation(Motion.snappy, value: score)
                 .foregroundStyle(isWinner ? Color.primary : Color.secondary)
         }
     }
