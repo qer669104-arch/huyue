@@ -38,7 +38,7 @@ struct MatchDetailView: View {
                                 .font(.largeTitle.bold())
                             Text(match.statusText)
                                 .font(.caption.bold())
-                                .foregroundStyle(match.isCompleted ? .secondary : .orange)
+                                .foregroundStyle(match.isCompleted ? Color.secondary : Color.orange)
                             if let date = match.startDate {
                                 Text(date, format: .dateTime.month().day().hour().minute())
                                     .font(.caption)

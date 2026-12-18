@@ -103,7 +103,7 @@ struct MatchRowView: View {
                 Spacer()
                 Text(match.statusText)
                     .font(.caption.bold())
-                    .foregroundStyle(match.isCompleted ? .secondary : .orange)
+                    .foregroundStyle(match.isCompleted ? Color.secondary : Color.orange)
                 if let date = match.startDate {
                     Text(date, format: .dateTime.hour().minute())
                         .font(.caption)
@@ -134,7 +134,7 @@ struct MatchRowView: View {
             Spacer()
             Text(score ?? "—")
                 .font(.title3.bold())
-                .foregroundStyle(isWinner ? .primary : .secondary)
+                .foregroundStyle(isWinner ? Color.primary : Color.secondary)
         }
     }
 
