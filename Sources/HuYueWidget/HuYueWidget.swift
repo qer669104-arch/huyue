@@ -16,9 +16,18 @@ enum WidgetTheme {
         return Color(hex: hex) ?? Color(hex: defaultHex)!
     }
 
-    static var gradient: LinearGradient {
-        LinearGradient(colors: [accent.opacity(0.28), accent.opacity(0.10)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    /// Ambient backdrop matching the app: grouped base with a soft
+    /// theme-tinted glow washing down from the top.
+    @ViewBuilder
+    static var background: some View {
+        ZStack {
+            Color(uiColor: .systemGroupedBackground)
+            LinearGradient(colors: [accent.opacity(0.24), accent.opacity(0.05)],
+                           startPoint: .top, endPoint: .bottom)
+            RadialGradient(colors: [accent.opacity(0.22), Color.clear],
+                           center: UnitPoint(x: 0.5, y: -0.1),
+                           startRadius: 0, endRadius: 260)
+        }
     }
 }
 
@@ -291,7 +300,7 @@ struct MatchWidgetView: View {
             }
         }
         .padding(14)
-        .containerBackground(for: .widget) { WidgetTheme.gradient }
+        .containerBackground(for: .widget) { WidgetTheme.background }
         .widgetURL(URL(string: "huyue://match"))
     }
 
@@ -485,7 +494,7 @@ struct ThreadWidgetView: View {
             }
         }
         .padding(14)
-        .containerBackground(for: .widget) { WidgetTheme.gradient }
+        .containerBackground(for: .widget) { WidgetTheme.background }
         .widgetURL(URL(string: "huyue://board/1"))
     }
 

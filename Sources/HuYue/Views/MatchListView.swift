@@ -91,7 +91,7 @@ struct MatchListView: View {
                 .transition(.opacity)
                 .animation(Motion.elegant, value: league)
             }
-            .background(Theme.groupedBackground)
+            .background(AmbientBackgroundView())
             .navigationTitle("赛事")
             .navigationDestination(item: $selectedMatch) { match in
                 MatchDetailView(match: match)
@@ -152,7 +152,9 @@ struct MatchStatusPill: View {
         .foregroundStyle(foreground)
         .padding(.horizontal, 8)
         .padding(.vertical, 3)
-        .liquidGlassCapsule(tint: background)
+        // Real glass only on the single gradient header; in match
+        // rows a flat tint avoids per-row glassEffect cost.
+        .modifier(MatchPillBackground(onGradient: onGradient, tint: background))
     }
 
     private var foreground: Color {
@@ -241,5 +243,19 @@ struct MatchRowView: View {
               let h = Double(match.homeScore ?? ""),
               let a = Double(match.awayScore ?? "") else { return false }
         return home ? h > a : a > h
+    }
+}
+
+
+private struct MatchPillBackground: ViewModifier {
+    let onGradient: Bool
+    let tint: Color
+
+    func body(content: Content) -> some View {
+        if onGradient {
+            content.liquidGlassCapsule(tint: tint)
+        } else {
+            content.flatTintCapsule(tint: tint)
+        }
     }
 }

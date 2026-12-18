@@ -66,6 +66,18 @@ final class SettingsStore: ObservableObject {
     @AppStorage("fontScale") var fontScale: Double = 1.0
     @AppStorage("loadImages") var loadImages: Bool = true
     @AppStorage("appearance") var appearance: String = "system"
+    @AppStorage("imageSize") var imageSizeRaw: String = ImageSizeOption.medium.rawValue
+    @AppStorage("backgroundStyle") var backgroundStyleRaw: String = BackgroundStyleOption.ambient.rawValue
+
+    var backgroundStyle: BackgroundStyleOption {
+        get { BackgroundStyleOption(rawValue: backgroundStyleRaw) ?? .ambient }
+        set { backgroundStyleRaw = newValue.rawValue }
+    }
+
+    var imageSize: ImageSizeOption {
+        get { ImageSizeOption(rawValue: imageSizeRaw) ?? .medium }
+        set { imageSizeRaw = newValue.rawValue }
+    }
 
     var colorScheme: ColorScheme? {
         switch appearance {

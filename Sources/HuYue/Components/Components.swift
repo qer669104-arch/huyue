@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import AVKit
 import AVFoundation
+import ImageIO
 
 // MARK: - Theme
 
@@ -115,6 +116,124 @@ extension Color {
                      green: Double(g * factor),
                      blue: Double(b * factor))
     }
+
+    /// Blends toward `other` by `amount` (0 = self, 1 = other).
+    /// Used to pre-tint ambient background colors with the accent.
+    func mixed(with other: Color, amount: CGFloat) -> Color {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        guard UIColor(self).getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+              UIColor(other).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        else { return self }
+        let t = min(max(amount, 0), 1)
+        return Color(red: Double(r1 + (r2 - r1) * t),
+                     green: Double(g1 + (g2 - g1) * t),
+                     blue: Double(b1 + (b2 - b1) * t))
+    }
+}
+
+// MARK: - Ambient background
+
+/// Apple-style ambient backdrop (think Apple Music / Weather):
+/// a pearl (light) or deep charcoal-navy (dark) vertical gradient
+/// with a soft theme-tinted glow washing down from the top and a
+/// fainter one in the bottom corner. One static layer per screen —
+/// no blur of scrolling content, no continuous animation — so list
+/// performance is untouched. MeshGradient on iOS 18+, layered
+/// radial gradients on iOS 17. Follows the theme color and the
+/// 背景风格 setting live, crossfading on change.
+struct AmbientBackgroundView: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @EnvironmentObject private var settings: SettingsStore
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var isDark: Bool { colorScheme == .dark }
+    private var style: BackgroundStyleOption { settings.backgroundStyle }
+
+    /// Gradient stops, top → bottom.
+    private var baseColors: [Color] {
+        switch (style, isDark) {
+        case (.deep, true):
+            return [Color(red: 0.055, green: 0.075, blue: 0.13),
+                    Color(red: 0.03, green: 0.04, blue: 0.075),
+                    Color(red: 0.008, green: 0.014, blue: 0.04)]
+        case (_, true):
+            return [Color(red: 0.085, green: 0.10, blue: 0.145),
+                    Color(red: 0.045, green: 0.055, blue: 0.085),
+                    Color(red: 0.02, green: 0.028, blue: 0.045)]
+        case (.deep, false):
+            return [Color(red: 0.955, green: 0.96, blue: 0.975),
+                    Color(red: 0.93, green: 0.935, blue: 0.955),
+                    Color(red: 0.885, green: 0.895, blue: 0.925)]
+        case (_, false):
+            return [Color(red: 0.985, green: 0.985, blue: 0.995),
+                    Color(red: 0.955, green: 0.96, blue: 0.975),
+                    Color(red: 0.925, green: 0.93, blue: 0.95)]
+        }
+    }
+
+    /// How strongly the accent tints the top glow.
+    private var glowAmount: CGFloat {
+        switch (style, isDark) {
+        case (.deep, true): return 0.42
+        case (_, true): return 0.32
+        case (.deep, false): return 0.26
+        case (_, false): return 0.17
+        }
+    }
+
+    var body: some View {
+        Group {
+            if style == .pure {
+                Theme.groupedBackground
+            } else if #available(iOS 18.0, *) {
+                meshBackground
+            } else {
+                layeredBackground
+            }
+        }
+        .ignoresSafeArea()
+        .animation(Motion.elegant, value: theme.themeColorHex)
+        .animation(Motion.elegant, value: settings.backgroundStyleRaw)
+    }
+
+    @available(iOS 18.0, *)
+    private var meshBackground: some View {
+        let top = baseColors[0]
+        let mid = baseColors[1]
+        let bottom = baseColors[2]
+        let glowTop = top.mixed(with: theme.accent, amount: glowAmount)
+        let glowCorner = top.mixed(with: theme.accent, amount: glowAmount * 0.55)
+        let glowBottom = bottom.mixed(with: theme.accentDeep, amount: glowAmount * 0.4)
+        return MeshGradient(
+            width: 3, height: 3,
+            points: [
+                [0, 0], [0.5, 0], [1, 0],
+                [0, 0.45], [0.5, 0.45], [1, 0.45],
+                [0, 1], [0.5, 1], [1, 1]
+            ],
+            colors: [
+                glowCorner, glowTop, glowCorner,
+                mid, mid.mixed(with: theme.accent, amount: glowAmount * 0.22), mid,
+                bottom, glowBottom, bottom
+            ]
+        )
+    }
+
+    private var layeredBackground: some View {
+        ZStack {
+            LinearGradient(colors: baseColors,
+                           startPoint: .top, endPoint: .bottom)
+            RadialGradient(
+                colors: [theme.accent.opacity(isDark ? 0.30 : 0.15), Color.clear],
+                center: UnitPoint(x: 0.5, y: -0.05),
+                startRadius: 0, endRadius: 480)
+            RadialGradient(
+                colors: [theme.accentDeep.opacity(isDark ? 0.16 : 0.08), Color.clear],
+                center: UnitPoint(x: 1.05, y: 1.05),
+                startRadius: 0, endRadius: 420)
+        }
+    }
 }
 
 // MARK: - Motion
@@ -172,6 +291,9 @@ final class EntranceRegistry {
     /// Returns true the first time an id is claimed.
     func claim(_ id: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        // Bound memory in long sessions; forgetting old ids only
+        // risks a replayed entrance, never correctness.
+        if seen.count > 2000 { seen.removeAll() }
         return seen.insert(id).inserted
     }
 }
@@ -200,7 +322,9 @@ private struct StaggeredEntranceModifier: ViewModifier {
             .onAppear {
                 guard !decided else { return }
                 decided = true
-                if reduceMotion || !EntranceRegistry.shared.claim(id) {
+                if reduceMotion || index >= 12 || !EntranceRegistry.shared.claim(id) {
+                    // Rows past the first screenful (load-more) show
+                    // instantly: animating them mid-scroll costs frames.
                     shown = true
                 } else {
                     let delay = Double(min(index, 10)) * 0.035
@@ -304,6 +428,39 @@ struct LiveDotView: View {
 
 
 
+// MARK: - 120Hz
+
+/// 强制 120Hz 高刷. Two halves:
+/// - Info.plist `CADisableMinimumFrameDurationOnPhone = true`
+///   (project.yml) removes iOS's 60Hz cap on custom animations.
+/// - At runtime we request a high frame-rate range on the window
+///   layers. Scrolling ProMotion is largely system-driven; this
+///   asks for 80–120fps and lets animations run past 60, but the
+///   system can still throttle for power/thermals — no app can
+///   literally force the panel refresh rate.
+enum HighRefreshRate {
+    static let storageKey = "force120Hz"
+
+    static var isEnabled: Bool {
+        UserDefaults.standard.object(forKey: storageKey) as? Bool ?? true
+    }
+
+    @MainActor
+    static func apply(enabled: Bool) {
+        let range = enabled
+            ? CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+            : CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for window in windowScene.windows {
+                window.layer.preferredFrameRateRange = range
+                window.rootViewController?.view.layer
+                    .preferredFrameRateRange = range
+            }
+        }
+    }
+}
+
 // MARK: - Liquid Glass
 
 /// Restrained Liquid Glass for floating / interactive overlay
@@ -364,6 +521,24 @@ extension View {
         liquidGlass(in: Capsule(), tint: tint, interactive: interactive)
     }
 
+    /// Cheap flat-tint capsule for elements repeated inside list rows
+    /// (badges, status pills, reply capsules). Real `glassEffect`
+    /// per row is a known scroll-jank source; on a solid card this
+    /// flat tint + hairline reads nearly identical. Real glass stays
+    /// on floating elements only.
+    func flatTintCapsule(tint: Color) -> some View {
+        self
+            .background(tint, in: Capsule())
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+    }
+
+    /// Flat-tint variant of `liquidGlass(in:)` for in-row chips.
+    func flatTint<S: InsettableShape>(in shape: S, tint: Color) -> some View {
+        self
+            .background(tint, in: shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+    }
+
     /// Groups nearby glass elements so they blend/morph together
     /// (iOS 26); plain pass-through on older systems.
     @ViewBuilder
@@ -405,7 +580,7 @@ struct ViewRepliesCapsuleView: View {
         .foregroundStyle(theme.accent)
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
-        .liquidGlassCapsule(tint: theme.accent.opacity(0.28), interactive: interactive)
+        .flatTintCapsule(tint: theme.accent.opacity(0.16))
     }
 }
 
@@ -433,7 +608,7 @@ struct LoadMoreCapsuleView: View {
 }
 
 extension View {
-    /// White/dark card with continuous corners, hairline and soft shadow.
+    /// White/dark card with continuous corners and hairline (no shadow: list perf).
     func cardStyle(padding: CGFloat = 14, cornerRadius: CGFloat = 16) -> some View {
         self
             .padding(padding)
@@ -441,10 +616,20 @@ extension View {
             .background(Theme.cardBackground,
                         in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay(
+                // Hairline with a faint top inner highlight, like
+                // Apple's own cards; gradient stroke is cheap.
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.55),
+                                     Color.primary.opacity(0.05),
+                                     Color.primary.opacity(0.09)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1)
             )
-            .shadow(color: Color.black.opacity(0.05), radius: 8, x: 0, y: 2)
+            // No per-row shadow: shadow rendering on every card in a
+            // scrolling list is expensive; the hairline carries the
+            // separation on the grouped background.
     }
 
     /// List row chrome for card rows on a grouped background.
@@ -455,12 +640,12 @@ extension View {
             .listRowInsets(EdgeInsets(top: top, leading: 16, bottom: bottom, trailing: 16))
     }
 
-    /// Warm grouped backdrop for plain lists of cards.
+    /// Ambient backdrop for plain lists of cards.
     func groupedList() -> some View {
         self
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
-            .background(Theme.groupedBackground)
+            .background(AmbientBackgroundView())
     }
 }
 
@@ -517,6 +702,38 @@ struct CardLink<Value: Hashable, Content: View>: View {
     }
 }
 
+/// Wraps an avatar/nickname in a button that pushes the user's
+/// profile. Inner-button pattern (like image buttons inside cards):
+/// the tap wins over any enclosing card NavigationLink/Button, and
+/// the destination registers on this view so it works in lists and
+/// sheets alike. Without a puid it renders the content untouched.
+struct ProfileTapTarget<Content: View>: View {
+    let ref: UserRef?
+    @ViewBuilder var content: () -> Content
+    @State private var target: UserRef?
+    @State private var tapTick = 0
+
+    var body: some View {
+        if let ref {
+            Button {
+                tapTick += 1
+                target = ref
+            } label: {
+                content()
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .haptic(.impact(weight: .light), trigger: tapTick)
+            .navigationDestination(item: $target) { user in
+                UserProfileView(ref: user)
+            }
+            .accessibilityLabel("查看 \(ref.nickname) 的主页")
+        } else {
+            content()
+        }
+    }
+}
+
 /// Section header with an accent icon, used above card groups.
 struct CardSectionHeader: View {
     @EnvironmentObject private var theme: ThemeStore
@@ -550,7 +767,6 @@ struct CardSectionHeader: View {
 /// Small capsule badge, e.g. 热帖 / 视频 / 楼主.
 struct BadgeView: View {
     @EnvironmentObject private var theme: ThemeStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let text: String
     var systemImage: String? = nil
     /// nil follows the user's theme color.
@@ -561,11 +777,10 @@ struct BadgeView: View {
     var body: some View {
         HStack(spacing: 3) {
             if let systemImage {
+                // No repeating pulse: a perpetual animation in every
+                // hot row keeps the render loop busy while scrolling.
                 Image(systemName: systemImage)
                     .font(.caption2.weight(.bold))
-                    .symbolEffect(.pulse,
-                                  options: .repeating.speed(0.45),
-                                  isActive: systemImage == "flame.fill" && !reduceMotion)
             }
             Text(text)
                 .font(.caption2.weight(.semibold))
@@ -573,7 +788,7 @@ struct BadgeView: View {
         .foregroundStyle(resolvedColor)
         .padding(.horizontal, 7)
         .padding(.vertical, 3)
-        .liquidGlassCapsule(tint: resolvedColor.opacity(0.28))
+        .flatTintCapsule(tint: resolvedColor.opacity(0.16))
     }
 }
 
@@ -620,25 +835,108 @@ struct InitialAvatarView: View {
     }
 }
 
+
+// MARK: - Downsampled remote images
+
+/// Decodes remote images at display size via ImageIO thumbnails
+/// instead of full resolution. AsyncImage decodes the original
+/// (often multi-megapixel) bitmap even for a 36pt avatar, which
+/// hitches scrolling; this caches the downsampled result.
+final class ImageDownsampler {
+    static let shared = ImageDownsampler()
+    private let cache = NSCache<NSString, UIImage>()
+
+    func image(for url: URL, maxPixelSize: CGFloat) async -> UIImage? {
+        let key = "\(url.absoluteString)|\(Int(maxPixelSize))" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        guard let (data, _) = try? await URLSession.shared.data(from: url) else {
+            return nil
+        }
+        let decoded = await Task.detached(priority: .userInitiated) {
+            Self.decode(data: data, maxPixelSize: maxPixelSize)
+        }.value
+        if let decoded {
+            cache.setObject(decoded, forKey: key)
+        }
+        return decoded
+    }
+
+    private static func decode(data: Data, maxPixelSize: CGFloat) -> UIImage? {
+        let options = [kCGImageSourceShouldCache: false] as CFDictionary
+        guard let source = CGImageSourceCreateWithData(data as CFData, options) else {
+            return UIImage(data: data)
+        }
+        let thumbOptions: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixelSize
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(
+            source, 0, thumbOptions as CFDictionary) else {
+            return UIImage(data: data)
+        }
+        return UIImage(cgImage: cg)
+    }
+}
+
+/// Remote image decoded at `maxPixelSize`, with a placeholder while
+/// loading or on failure. Use everywhere in lists; the full-screen
+/// preview keeps AsyncImage for full resolution.
+struct RemoteImageView<Placeholder: View>: View {
+    let url: URL
+    var maxPixelSize: CGFloat = 800
+    var contentMode: ContentMode = .fill
+    /// Show a 图片加载失败 label instead of the placeholder on failure
+    /// (content images; avatars/logos keep their nice placeholder).
+    var showsFailureLabel: Bool = false
+    /// Reports the decoded pixel size (for aspect-ratio layout when
+    /// the source didn't carry dimensions).
+    var onImageSize: ((CGSize) -> Void)? = nil
+    @ViewBuilder var placeholder: () -> Placeholder
+    @State private var image: UIImage?
+    @State private var failed = false
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: contentMode)
+                    .fadeInOnAppear(duration: 0.25)
+            } else if failed && showsFailureLabel {
+                Label("图片加载失败", systemImage: "photo")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, minHeight: 80)
+                    .background(Theme.insetBackground)
+            } else {
+                placeholder()
+            }
+        }
+        .task(id: url) {
+            let loaded = await ImageDownsampler.shared.image(
+                for: url, maxPixelSize: maxPixelSize)
+            image = loaded
+            failed = loaded == nil
+            if let loaded {
+                onImageSize?(loaded.size)
+            }
+        }
+    }
+}
+
 // MARK: - Avatars & logos
 
 struct AvatarView: View {
     @EnvironmentObject private var theme: ThemeStore
     let url: URL?
     var size: CGFloat = 36
+    var maxPixelSize: CGFloat = 160
 
     var body: some View {
         Group {
             if let url {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                            .fadeInOnAppear(duration: 0.25)
-                    default:
-                        placeholder
-                    }
-                }
+                RemoteImageView(url: url, maxPixelSize: maxPixelSize) { placeholder }
             } else {
                 placeholder
             }
@@ -666,15 +964,7 @@ struct BoardLogoView: View {
     var body: some View {
         Group {
             if let url = board.logoURL {
-                AsyncImage(url: url) { phase in
-                    switch phase {
-                    case .success(let image):
-                        image.resizable().scaledToFill()
-                            .fadeInOnAppear(duration: 0.25)
-                    default:
-                        initialTile
-                    }
-                }
+                RemoteImageView(url: url, maxPixelSize: 200) { initialTile }
             } else {
                 initialTile
             }
@@ -712,15 +1002,8 @@ struct TeamLogoView: View {
             }
             Group {
                 if let url {
-                    AsyncImage(url: url) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFit()
-                                .fadeInOnAppear(duration: 0.25)
-                        default:
-                            placeholder
-                        }
-                    }
+                    RemoteImageView(url: url, maxPixelSize: 160,
+                                    contentMode: .fit) { placeholder }
                 } else {
                     placeholder
                 }
@@ -739,62 +1022,71 @@ struct TeamLogoView: View {
 
 // MARK: - Post content
 
-/// Renders parsed post content: text paragraphs and tappable images.
+/// Renders parsed post content: text paragraphs, sized images
+/// (stickers small, photos height-capped, consecutive photos in a
+/// grid) and videos. Sizing follows 我的 → 阅读 → 图片大小.
 struct ContentBlocksView: View {
     let blocks: [ContentBlock]
     @EnvironmentObject private var settings: SettingsStore
     @State private var previewURL: URL?
     @State private var imageTapTick = 0
 
+    /// Consecutive images are grouped: stickers flow in a row,
+    /// regular photos become a thumbnail grid (2+), single photos
+    /// render full-width height-capped.
+    private enum Row: Identifiable {
+        case block(ContentBlock)
+        case stickers([ContentImage])
+        case grid([ContentImage])
+        var id: String {
+            switch self {
+            case .block(let b): return b.id
+            case .stickers(let imgs): return "s:" + imgs.map { $0.url.absoluteString }.joined(separator: ",")
+            case .grid(let imgs): return "g:" + imgs.map { $0.url.absoluteString }.joined(separator: ",")
+            }
+        }
+    }
+
+    private var rows: [Row] {
+        var result: [Row] = []
+        var pending: [ContentImage] = []
+        func flush() {
+            guard !pending.isEmpty else { return }
+            if pending.allSatisfy({ $0.isSticker }) {
+                result.append(pending.count == 1 ? .block(.image(pending[0])) : .stickers(pending))
+            } else if pending.count == 1 {
+                result.append(.block(.image(pending[0])))
+            } else {
+                result.append(.grid(pending))
+            }
+            pending = []
+        }
+        for block in blocks {
+            if case .image(let image) = block {
+                // Keep sticker runs and photo runs separate.
+                if let first = pending.first, first.isSticker != image.isSticker {
+                    flush()
+                }
+                pending.append(image)
+            } else {
+                flush()
+                result.append(.block(block))
+            }
+        }
+        flush()
+        return result
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .text(let text):
-                    Text(text)
-                        .font(.system(size: 16 * settings.fontScale))
-                        .lineSpacing(4)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                case .image(let url):
-                    if settings.loadImages {
-                        Button {
-                            imageTapTick += 1
-                            previewURL = url
-                        } label: {
-                            AsyncImage(url: url) { phase in
-                                switch phase {
-                                case .success(let image):
-                                    image.resizable().scaledToFit()
-                                        .fadeInOnAppear(duration: 0.35)
-                                case .failure:
-                                    Label("图片加载失败", systemImage: "photo")
-                                        .foregroundStyle(.secondary)
-                                        .frame(maxWidth: .infinity, minHeight: 80)
-                                        .background(Theme.insetBackground)
-                                default:
-                                    ProgressView()
-                                        .frame(maxWidth: .infinity, minHeight: 80)
-                                        .background(Theme.insetBackground)
-                                }
-                            }
-                            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                    .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
-                            )
-                        }
-                        .buttonStyle(.springyCard(scale: 0.985))
-                    } else {
-                        Label("图片已隐藏", systemImage: "photo")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .liquidGlassCapsule()
-                    }
-                case .video(let video):
-                    VideoBlockView(video: video, loadPoster: settings.loadImages)
+            ForEach(rows) { row in
+                switch row {
+                case .block(let block):
+                    blockView(block)
+                case .stickers(let images):
+                    stickerRow(images)
+                case .grid(let images):
+                    imageGrid(images)
                 }
             }
         }
@@ -802,6 +1094,186 @@ struct ContentBlocksView: View {
         .sheet(item: $previewURL) { url in
             ImagePreviewView(url: url)
         }
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: ContentBlock) -> some View {
+        switch block {
+        case .text(let text):
+            Text(text)
+                .font(.system(size: 16 * settings.fontScale))
+                .lineSpacing(4)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        case .image(let image):
+            if settings.loadImages {
+                ContentImageView(image: image, sizeOption: settings.imageSize) {
+                    openPreview(image.url)
+                }
+            } else {
+                hiddenImageLabel
+            }
+        case .video(let video):
+            VideoBlockView(video: video, loadPoster: settings.loadImages)
+        }
+    }
+
+    private var hiddenImageLabel: some View {
+        Label("图片已隐藏", systemImage: "photo")
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .liquidGlassCapsule()
+    }
+
+    private func openPreview(_ url: URL) {
+        imageTapTick += 1
+        previewURL = url
+    }
+
+    /// Consecutive stickers flow left-to-right, wrapping by count.
+    private func stickerRow(_ images: [ContentImage]) -> some View {
+        let columns = [GridItem(.adaptive(minimum: settings.imageSize.stickerWidth),
+                                 spacing: 8, alignment: .leading)]
+        return LazyVGrid(columns: columns, alignment: .leading, spacing: 8) {
+            ForEach(Array(images.enumerated()), id: \.offset) { _, image in
+                if settings.loadImages {
+                    ContentImageView(image: image, sizeOption: settings.imageSize) {
+                        openPreview(image.url)
+                    }
+                } else {
+                    hiddenImageLabel
+                }
+            }
+        }
+    }
+
+    /// 2 photos side by side, 3+ in a 3-column square grid.
+    private func imageGrid(_ images: [ContentImage]) -> some View {
+        let columnCount = images.count == 2 ? 2 : 3
+        let columns = Array(repeating: GridItem(.flexible(), spacing: 6),
+                            count: columnCount)
+        return LazyVGrid(columns: columns, spacing: 6) {
+            ForEach(Array(images.enumerated()), id: \.offset) { _, image in
+                if settings.loadImages {
+                    Button {
+                        openPreview(image.url)
+                    } label: {
+                        RemoteImageView(url: image.url, maxPixelSize: 600,
+                                        contentMode: .fill,
+                                        showsFailureLabel: true) {
+                            Theme.insetBackground
+                        }
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.springyCard(scale: 0.97))
+                } else {
+                    hiddenImageLabel
+                }
+            }
+        }
+    }
+}
+
+/// One in-content image at native-feeling size: stickers capped
+/// small and left-aligned; photos full card width with a height
+/// cap (taller ones cropped with a 长图 badge, tap for full image).
+struct ContentImageView: View {
+    let image: ContentImage
+    let sizeOption: ImageSizeOption
+    let onTap: () -> Void
+    /// Aspect learned after load when the source carried no dimensions.
+    @State private var loadedAspect: CGFloat?
+
+    private var aspectRatio: CGFloat? {
+        image.aspectRatio ?? loadedAspect
+    }
+
+    /// Estimated card content width (screen minus card margins and
+    /// padding); exact width comes from maxWidth, this only drives
+    /// the height calculation.
+    private var contentWidth: CGFloat {
+        UIScreen.main.bounds.width - 72
+    }
+
+    var body: some View {
+        Button(action: onTap) {
+            if image.isSticker {
+                stickerBody
+            } else {
+                photoBody
+            }
+        }
+        .buttonStyle(.springyCard(scale: 0.985))
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var stickerWidth: CGFloat {
+        // Near-natural size: a 160px sticker at ~120pt, tiny ones
+        // not upscaled into blur, capped by the size setting.
+        let natural = image.width.map { CGFloat($0) * 0.75 } ?? sizeOption.stickerWidth
+        return min(sizeOption.stickerWidth, max(72, natural))
+    }
+
+    private var stickerBody: some View {
+        RemoteImageView(url: image.url,
+                        maxPixelSize: sizeOption.stickerWidth * 3,
+                        contentMode: .fit,
+                        showsFailureLabel: true,
+                        onImageSize: { size in
+                            if size.height > 0 { loadedAspect = size.width / size.height }
+                        }) {
+            Theme.insetBackground
+                .frame(width: stickerWidth, height: stickerWidth)
+        }
+        .frame(width: stickerWidth)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    private var photoHeight: CGFloat {
+        guard let aspectRatio, aspectRatio > 0 else {
+            return sizeOption.imageHeightCap * 0.66
+        }
+        return min(sizeOption.imageHeightCap, contentWidth / aspectRatio)
+    }
+
+    private var isCropped: Bool {
+        guard let aspectRatio, aspectRatio > 0 else { return false }
+        return contentWidth / aspectRatio > sizeOption.imageHeightCap + 1
+    }
+
+    private var photoBody: some View {
+        ZStack(alignment: .bottomTrailing) {
+            RemoteImageView(url: image.url, maxPixelSize: 1200,
+                            contentMode: .fill,
+                            showsFailureLabel: true,
+                            onImageSize: { size in
+                                if size.height > 0 { loadedAspect = size.width / size.height }
+                            }) {
+                Theme.insetBackground
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: photoHeight)
+            .clipped()
+            if isCropped {
+                Text("长图")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.45), in: Capsule())
+                    .padding(8)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
+        )
+        .animation(Motion.elegant, value: photoHeight)
     }
 }
 
@@ -830,6 +1302,7 @@ final class VideoPlaybackCoordinator {
 /// The signed mp4 stream needs no special headers (verified
 /// 2026-12-18), so a plain AVPlayerItem works.
 struct VideoBlockView: View {
+    @EnvironmentObject private var settings: SettingsStore
     let video: VideoInfo
     var loadPoster: Bool = true
     @State private var player: AVPlayer?
@@ -857,7 +1330,7 @@ struct VideoBlockView: View {
             if started, let player, !failed {
                 VideoPlayer(player: player)
                     .aspectRatio(aspectRatio, contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: 520)
+                    .frame(maxWidth: .infinity, maxHeight: settings.imageSize.videoHeightCap)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                     .onReceive(player.currentItem!.publisher(for: \.status)) { status in
@@ -886,14 +1359,8 @@ struct VideoBlockView: View {
         } label: {
             ZStack {
                 if loadPoster, let posterURL = video.posterURL {
-                    AsyncImage(url: posterURL) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                                .fadeInOnAppear(duration: 0.35)
-                        default:
-                            Theme.insetBackground
-                        }
+                    RemoteImageView(url: posterURL, maxPixelSize: 1200) {
+                        Theme.insetBackground
                     }
                 } else {
                     Theme.insetBackground
@@ -937,7 +1404,7 @@ struct VideoBlockView: View {
                 }
             }
             .aspectRatio(aspectRatio, contentMode: .fit)
-            .frame(maxWidth: .infinity, maxHeight: 520)
+            .frame(maxWidth: .infinity, maxHeight: settings.imageSize.videoHeightCap)
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
@@ -1075,7 +1542,7 @@ struct ErrorStateView: View {
             }
             .prominentActionButtonStyle()
         }
-        .background(Theme.groupedBackground)
+        .background(AmbientBackgroundView())
         .fadeInOnAppear()
         .onAppear { appearTick += 1 }
         .haptic(.error, trigger: appearTick)
@@ -1093,7 +1560,7 @@ struct LoadingStateView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.groupedBackground)
+        .background(AmbientBackgroundView())
         .fadeInOnAppear()
     }
 }

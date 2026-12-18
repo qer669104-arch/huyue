@@ -7,6 +7,7 @@ struct ProfileView: View {
     @State private var cookieInput = ""
     @State private var showCookieHelp = false
     @AppStorage(Haptics.storageKey) private var hapticFeedbackEnabled = true
+    @AppStorage(HighRefreshRate.storageKey) private var force120Hz = true
     @State private var sliderTick = 0
     @State private var saveCookieTick = 0
     @State private var logoutTick = 0
@@ -106,10 +107,37 @@ struct ProfileView: View {
                             Text("加载图片")
                         }
                     }
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "photo.on.rectangle.angled", color: .indigo)
+                            Text("图片大小")
+                            Spacer()
+                            Text(settings.imageSize.title)
+                                .foregroundStyle(.secondary)
+                        }
+                        Picker("图片大小", selection: $settings.imageSizeRaw) {
+                            ForEach(ImageSizeOption.allCases) { option in
+                                Text(option.title).tag(option.rawValue)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
                     Toggle(isOn: $hapticFeedbackEnabled) {
                         HStack(spacing: 12) {
                             IconTileView(systemImage: "waveform", color: .pink)
                             Text("震动反馈")
+                        }
+                    }
+                    Toggle(isOn: $force120Hz) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "gauge.with.dots.needle.100percent", color: .orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("强制 120Hz 高刷")
+                                Text("解除动画 60Hz 上限并请求高刷新率，实际帧率仍受系统调度")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                 } header: {
@@ -126,6 +154,21 @@ struct ProfileView: View {
                             Text("跟随系统").tag("system")
                             Text("浅色").tag("light")
                             Text("深色").tag("dark")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "rectangle.stack.fill", color: .indigo)
+                            Text("背景风格")
+                            Spacer()
+                            backgroundPreview
+                        }
+                        Picker("背景风格", selection: $settings.backgroundStyleRaw) {
+                            ForEach(BackgroundStyleOption.allCases) { option in
+                                Text(option.title).tag(option.rawValue)
+                            }
                         }
                         .pickerStyle(.segmented)
                         .labelsHidden()
@@ -169,11 +212,17 @@ struct ProfileView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
-            .background(Theme.groupedBackground)
+            .background(AmbientBackgroundView())
             .navigationTitle("我的")
             .haptic(.selection, trigger: settings.appearance)
             .haptic(.selection, trigger: settings.loadImages)
+            .haptic(.selection, trigger: settings.imageSizeRaw)
+            .haptic(.selection, trigger: settings.backgroundStyleRaw)
             .haptic(.selection, trigger: hapticFeedbackEnabled)
+            .haptic(.selection, trigger: force120Hz)
+            .onChange(of: force120Hz) { _, enabled in
+                HighRefreshRate.apply(enabled: enabled)
+            }
             .haptic(.selection, trigger: sliderTick)
             .haptic(.success, trigger: saveCookieTick)
             .haptic(.impact(weight: .light), trigger: logoutTick)
@@ -183,6 +232,32 @@ struct ProfileView: View {
                 Text("在电脑浏览器登录 hupu.com 后，按 F12 打开开发者工具，在网络请求里复制 Cookie 一整行，粘贴到这里。\n\n警告：Cookie 等同于你的账号登录凭证，拿到它的人可以冒充你登录。只保存在本机钥匙串，不要发给任何人。")
             }
         }
+    }
+
+    /// Mini preview of the chosen background style, tinted live
+    /// with the current theme color.
+    private var backgroundPreview: some View {
+        let colors: [Color]
+        switch settings.backgroundStyle {
+        case .pure:
+            colors = [Theme.groupedBackground, Theme.groupedBackground]
+        case .ambient:
+            colors = [theme.accent.opacity(0.35),
+                      Theme.groupedBackground]
+        case .deep:
+            colors = [theme.accent.opacity(0.55),
+                      theme.accentDeep.opacity(0.35)]
+        }
+        return RoundedRectangle(cornerRadius: 7, style: .continuous)
+            .fill(LinearGradient(colors: colors,
+                                 startPoint: .top, endPoint: .bottom))
+            .frame(width: 44, height: 28)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 1)
+            )
+            .animation(Motion.elegant, value: settings.backgroundStyleRaw)
+            .animation(Motion.elegant, value: theme.themeColorHex)
     }
 
     private var headerCard: some View {
@@ -310,7 +385,7 @@ struct ThemeColorPickerView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .background(Theme.groupedBackground)
+        .background(AmbientBackgroundView())
         .navigationTitle("主题色")
         .navigationBarTitleDisplayMode(.inline)
         .haptic(.selection, trigger: pickTick)
