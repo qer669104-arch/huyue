@@ -564,16 +564,28 @@ extension View {
     /// flat tint + hairline reads nearly identical. Real glass stays
     /// on floating elements only.
     func flatTintCapsule(tint: Color) -> some View {
-        self
-            .background(tint, in: Capsule())
-            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+        flatTint(in: Capsule(), tint: tint)
     }
 
     /// Flat-tint variant of `liquidGlass(in:)` for in-row chips.
+    /// A top gloss wash + gradient hairline gives the glass read
+    /// without a material blur or `glassEffect` per row.
     func flatTint<S: InsettableShape>(in shape: S, tint: Color) -> some View {
         self
-            .background(tint, in: shape)
-            .overlay(shape.strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+            .background {
+                ZStack {
+                    shape.fill(tint)
+                    shape.fill(LinearGradient(
+                        colors: [Color.white.opacity(0.38), Color.clear],
+                        startPoint: .top, endPoint: .center))
+                }
+            }
+            .overlay(shape.strokeBorder(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.55),
+                             Color.primary.opacity(0.07)],
+                    startPoint: .top, endPoint: .bottom),
+                lineWidth: 1))
     }
 
     /// Groups nearby glass elements so they blend/morph together
@@ -686,6 +698,142 @@ extension View {
     }
 }
 
+/// Premium glass-look card for the thread detail page (OP card,
+/// replies, sub-replies), matching the fix19 board grid cards:
+/// translucent fill so the ambient gradient glows through, a top
+/// gloss wash, a theme-tinted corner glow, gradient hairline with
+/// top highlight, and a soft ambient shadow. Deliberately no
+/// material blur and no per-row `glassEffect` — translucent solid
+/// + gradients read as glass on the ambient backdrop without the
+/// scroll cost that caused the earlier lag. `highlighted` adds a
+/// faint theme wash （亮了的回复）.
+private struct PremiumCardModifier: ViewModifier {
+    @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.colorScheme) private var colorScheme
+    var padding: CGFloat = 14
+    var cornerRadius: CGFloat = 20
+    var highlighted: Bool = false
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+    }
+
+    private var isDark: Bool { colorScheme == .dark }
+
+    func body(content: Content) -> some View {
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                ZStack {
+                    // Translucent base: ambient backdrop shows
+                    // through faintly, like frosted glass.
+                    shape.fill(Theme.cardBackground.opacity(isDark ? 0.78 : 0.82))
+                    // Top gloss wash.
+                    shape.fill(LinearGradient(
+                        colors: [Color.white.opacity(isDark ? 0.10 : 0.50),
+                                 Color.clear],
+                        startPoint: .top, endPoint: .center))
+                    // Theme corner glow, top-leading.
+                    shape.fill(RadialGradient(
+                        colors: [theme.accent.opacity(isDark ? 0.18 : 0.11),
+                                 Color.clear],
+                        center: UnitPoint(x: 0.08, y: 0),
+                        startRadius: 0, endRadius: 240))
+                    if highlighted {
+                        shape.fill(theme.accent.opacity(isDark ? 0.09 : 0.055))
+                    }
+                }
+            }
+            .overlay(
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(isDark ? 0.30 : 0.75),
+                                 Color.primary.opacity(0.05),
+                                 Color.primary.opacity(0.10)],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.07),
+                    radius: 12, x: 0, y: 4)
+    }
+}
+
+extension View {
+    /// Glass-look premium card (see PremiumCardModifier).
+    func premiumCardStyle(padding: CGFloat = 14,
+                          cornerRadius: CGFloat = 20,
+                          highlighted: Bool = false) -> some View {
+        modifier(PremiumCardModifier(padding: padding,
+                                     cornerRadius: cornerRadius,
+                                     highlighted: highlighted))
+    }
+}
+
+/// Quoted-content inset shared by thread replies, sub-replies,
+/// match comments and profile replies. Elegant tinted rounded
+/// rect with a small glass 引用 chip — no left vertical bar
+/// (removed at the user's request).
+struct QuoteInsetView<Content: View>: View {
+    @EnvironmentObject private var theme: ThemeStore
+    @Environment(\.colorScheme) private var colorScheme
+    let username: String
+    @ViewBuilder var content: () -> Content
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: 14, style: .continuous)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 5) {
+                Image(systemName: "quote.opening")
+                    .font(.caption2.weight(.bold))
+                Text("引用")
+                    .font(.caption2.weight(.semibold))
+                Text(username)
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(theme.accent)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .flatTintCapsule(tint: theme.accent.opacity(0.14))
+
+            content()
+                .opacity(0.82)
+        }
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            ZStack {
+                shape.fill(Theme.insetBackground.opacity(
+                    colorScheme == .dark ? 0.72 : 0.80))
+                shape.fill(LinearGradient(
+                    colors: [Color.white.opacity(
+                                colorScheme == .dark ? 0.07 : 0.40),
+                             Color.clear],
+                    startPoint: .top, endPoint: .center))
+                shape.fill(RadialGradient(
+                    colors: [theme.accent.opacity(
+                                colorScheme == .dark ? 0.13 : 0.08),
+                             Color.clear],
+                    center: UnitPoint(x: 0.05, y: 0),
+                    startRadius: 0, endRadius: 170))
+            }
+        }
+        .overlay(
+            shape.strokeBorder(
+                LinearGradient(
+                    colors: [Color.white.opacity(
+                                colorScheme == .dark ? 0.24 : 0.65),
+                             Color.primary.opacity(0.06)],
+                    startPoint: .top, endPoint: .bottom),
+                lineWidth: 1)
+        )
+    }
+}
+
 // MARK: - Haptics
 
 /// Central haptic switch. Every `.haptic(...)` call respects the
@@ -779,25 +927,36 @@ struct CardSectionHeader: View {
     var trailing: String? = nil
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             if let systemImage {
+                // Glass icon chip (flat tint + gloss, background
+                // layer only — never wraps a button).
                 Image(systemName: systemImage)
-                    .font(.subheadline.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(theme.accent)
+                    .frame(width: 28, height: 28)
+                    .flatTint(in: RoundedRectangle(cornerRadius: 9,
+                                                   style: .continuous),
+                              tint: theme.accent.opacity(0.15))
             }
             Text(title)
                 .font(.headline)
+                .tracking(0.2)
                 .foregroundStyle(.primary)
             Spacer()
             if let trailing {
                 Text(trailing)
-                    .font(.caption)
+                    .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .flatTintCapsule(tint: Color.primary.opacity(0.05))
             }
         }
         .textCase(nil)
-        .padding(.top, 10)
-        .padding(.bottom, 2)
+        .padding(.top, 12)
+        .padding(.bottom, 4)
     }
 }
 
@@ -869,6 +1028,16 @@ struct InitialAvatarView: View {
                                startPoint: .topLeading, endPoint: .bottomTrailing),
                 in: Circle()
             )
+            .overlay(
+                Circle().strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.65),
+                                 Color.white.opacity(0.08)],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1)
+            )
+            .shadow(color: Theme.color(for: name).opacity(0.30),
+                    radius: 4, x: 0, y: 2)
     }
 }
 
@@ -980,7 +1149,15 @@ struct AvatarView: View {
         }
         .frame(width: size, height: size)
         .clipShape(Circle())
-        .overlay(Circle().strokeBorder(Color.primary.opacity(0.06), lineWidth: 1))
+        .overlay(
+            Circle().strokeBorder(
+                LinearGradient(
+                    colors: [Color.white.opacity(0.70),
+                             Color.primary.opacity(0.08)],
+                    startPoint: .top, endPoint: .bottom),
+                lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 4, x: 0, y: 2)
     }
 
     private var placeholder: some View {
@@ -1148,7 +1325,9 @@ struct ContentBlocksView: View {
         }
         .haptic(.impact(weight: .light), trigger: imageTapTick)
         .fullScreenCover(item: $preview) { selection in
-            ImagePreviewView(urls: selection.urls, index: selection.index)
+            ImagePreviewView(urls: selection.urls, index: selection.index) {
+                preview = nil
+            }
         }
     }
 
@@ -1158,7 +1337,8 @@ struct ContentBlocksView: View {
         case .text(let text):
             Text(text)
                 .font(.system(size: 16 * settings.fontScale))
-                .lineSpacing(4)
+                .tracking(0.15)
+                .lineSpacing(5)
                 .textSelection(.enabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
         case .image(let image):
@@ -1309,9 +1489,12 @@ struct StackedImageCarouselView: View {
                     Text("点开看全图")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().fill(Color.black.opacity(0.28)))
+                        .overlay(Capsule().strokeBorder(
+                            Color.white.opacity(0.35), lineWidth: 1))
                         .padding(.leading, 10)
                         .padding(.bottom, 10)
                 }
@@ -1339,11 +1522,17 @@ struct StackedImageCarouselView: View {
         let settle = depth == 1 ? dragProgress : dragProgress * 0.5
         return carouselImage(image)
             .frame(width: cardWidth, height: height)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.white.opacity(0.35), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.55),
+                                     Color.white.opacity(0.12)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.16), radius: 8, x: 0, y: 4)
             .scaleEffect(1 - CGFloat(depth) * 0.035 + settle * 0.035,
                          anchor: .bottomLeading)
             .rotationEffect(.degrees(reduceMotion
@@ -1358,17 +1547,23 @@ struct StackedImageCarouselView: View {
     private func frontCard(cardWidth: CGFloat, height: CGFloat) -> some View {
         carouselImage(image(at: 0))
             .frame(width: cardWidth, height: height)
-            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.60),
+                                     Color.primary.opacity(0.08)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.20), radius: 14, x: 0, y: 6)
             .offset(x: dragOffset, y: peekY)
             .rotationEffect(.degrees(reduceMotion
                                      ? 0
                                      : dragOffset / max(cardWidth, 1) * 3),
                             anchor: .bottom)
-            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             .onTapGesture { onTap(image(at: 0)) }
             // Simultaneous so vertical list scrolling starting on
             // the carousel is never blocked; we only act on
@@ -1440,8 +1635,12 @@ struct StackedImageCarouselView: View {
             .accessibilityLabel("下一张")
         }
         .foregroundStyle(.primary)
-        .liquidGlassCapsule(interactive: true)
-        .glassGroup()
+        // Flat material, not glassEffect-in-container: interactive
+        // glass inside GlassEffectContainer can swallow button taps
+        // on iOS 26 (same bug that trapped the image viewer).
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().strokeBorder(
+            Color.primary.opacity(0.08), lineWidth: 1))
     }
 
     private func flip(by delta: Int) {
@@ -1504,7 +1703,16 @@ struct ContentImageView: View {
                 .frame(width: stickerWidth, height: stickerWidth)
         }
         .frame(width: stickerWidth)
-        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.55),
+                                 Color.primary.opacity(0.07)],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1)
+        )
     }
 
     /// Minimum height for very wide images, so a wide collage
@@ -1557,17 +1765,26 @@ struct ContentImageView: View {
                     Text(cropBadge)
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color.black.opacity(0.45), in: Capsule())
-                        .padding(8)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(.ultraThinMaterial, in: Capsule())
+                        .overlay(Capsule().fill(Color.black.opacity(0.28)))
+                        .overlay(Capsule().strokeBorder(
+                            Color.white.opacity(0.35), lineWidth: 1))
+                        .padding(10)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.60),
+                                     Color.primary.opacity(0.08)],
+                            startPoint: .top, endPoint: .bottom),
+                        lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.16), radius: 12, x: 0, y: 5)
             .animation(Motion.elegant, value: photoHeight)
     }
 }
@@ -1933,17 +2150,31 @@ struct FullscreenVideoView: UIViewControllerRepresentable {
 }
 
 /// Full-screen image viewer: pages through every image in the
-/// post/comment, pinch/double-tap zoom per page, glass close and
-/// save buttons, "3/9" index pill.
+/// post/comment, pinch/double-tap zoom per page, close and save
+/// buttons, "3/9" index pill. Swipe down (when not zoomed) or
+/// tap ✕ to exit.
+///
+/// Exit path is explicit: `onClose` resets the presenter's
+/// selection binding to nil, with `dismiss()` as backup. The top
+/// bar deliberately avoids GlassEffectContainer / interactive
+/// glassEffect — wrapped in a glass container the buttons' taps
+/// were swallowed on iOS 26 and the viewer could not be closed.
 struct ImagePreviewView: View {
     let urls: [URL]
+    let onClose: () -> Void
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var current: Int
     @State private var savedURL: URL?
     @State private var closeTick = 0
+    /// Vertical drag offset for swipe-down-to-dismiss.
+    @State private var dragOffset: CGFloat = 0
+    /// Whether the current page is zoomed in (blocks swipe-down).
+    @State private var isZoomed = false
 
-    init(urls: [URL], index: Int) {
+    init(urls: [URL], index: Int, onClose: @escaping () -> Void) {
         self.urls = urls
+        self.onClose = onClose
         _current = State(initialValue: min(max(index, 0), max(urls.count - 1, 0)))
     }
 
@@ -1951,29 +2182,57 @@ struct ImagePreviewView: View {
         urls.indices.contains(current) ? urls[current] : nil
     }
 
+    /// Background fades as the image is dragged down.
+    private var backgroundOpacity: Double {
+        let progress = min(max(dragOffset, 0) / 320, 1)
+        return 1 - Double(progress) * 0.65
+    }
+
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
+            Color.black
+                .opacity(backgroundOpacity)
+                .ignoresSafeArea()
             TabView(selection: $current) {
                 ForEach(Array(urls.enumerated()), id: \.offset) { offset, url in
-                    ZoomableImagePage(url: url)
-                        .tag(offset)
+                    ZoomableImagePage(url: url) { zoomed in
+                        if offset == current {
+                            isZoomed = zoomed
+                        }
+                    }
+                    .tag(offset)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
             .ignoresSafeArea()
+            .offset(y: dragOffset)
+            topBar
+                .zIndex(1)
         }
-        .overlay(alignment: .top) {
+        .simultaneousGesture(swipeDownGesture)
+        .haptic(.impact(weight: .light), trigger: closeTick)
+        .haptic(.selection, trigger: current)
+        .haptic(.success, trigger: savedURL)
+        .statusBarHidden()
+        .onChange(of: current) { _, _ in
+            isZoomed = false
+        }
+    }
+
+    private var topBar: some View {
+        VStack {
             HStack {
                 Button {
-                    closeTick += 1
-                    dismiss()
+                    close()
                 } label: {
                     Image(systemName: "xmark")
                         .font(.body.weight(.semibold))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .liquidGlass(in: Circle(), interactive: true)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(
+                            Color.white.opacity(0.18), lineWidth: 1))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.springyCard(scale: 0.9))
                 .accessibilityLabel("关闭")
@@ -1985,7 +2244,10 @@ struct ImagePreviewView: View {
                         .foregroundStyle(.white)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .liquidGlassCapsule(tint: Color.black.opacity(0.35))
+                        .background(Color.black.opacity(0.45), in: Capsule())
+                        .overlay(Capsule().strokeBorder(
+                            Color.white.opacity(0.15), lineWidth: 1))
+                        .allowsHitTesting(false)
                 }
                 Spacer()
                 Button {
@@ -1996,21 +2258,52 @@ struct ImagePreviewView: View {
                         .font(.body.weight(.semibold))
                         .symbolEffect(.bounce, value: savedURL)
                         .contentTransition(.symbolEffect(.replace))
-                        .foregroundStyle(.primary)
+                        .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .liquidGlass(in: Circle(), interactive: true)
+                        .background(.ultraThinMaterial, in: Circle())
+                        .overlay(Circle().strokeBorder(
+                            Color.white.opacity(0.18), lineWidth: 1))
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.springyCard(scale: 0.9))
                 .accessibilityLabel("保存图片")
             }
             .padding(.horizontal, 16)
             .padding(.top, 12)
-            .glassGroup()
+            Spacer()
         }
-        .haptic(.impact(weight: .light), trigger: closeTick)
-        .haptic(.selection, trigger: current)
-        .haptic(.success, trigger: savedURL)
-        .statusBarHidden()
+    }
+
+    /// Drag down to dismiss (only when not zoomed and the drag is
+    /// clearly vertical, so horizontal paging is untouched).
+    private var swipeDownGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                guard !isZoomed else { return }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                if dy > 0 && dy > abs(dx) * 1.5 {
+                    dragOffset = dy
+                }
+            }
+            .onEnded { value in
+                guard !isZoomed else { return }
+                let dy = value.translation.height
+                let dx = value.translation.width
+                if dy > 110 && dy > abs(dx) * 1.5 {
+                    close()
+                } else if dragOffset != 0 {
+                    withAnimation(reduceMotion ? Motion.fade : Motion.springy) {
+                        dragOffset = 0
+                    }
+                }
+            }
+    }
+
+    private func close() {
+        closeTick += 1
+        onClose()
+        dismiss()
     }
 
     private func saveToPhotos() {
@@ -2028,6 +2321,7 @@ struct ImagePreviewView: View {
 /// per-page and resets when the page leaves the screen.
 private struct ZoomableImagePage: View {
     let url: URL
+    let onZoomChanged: (Bool) -> Void
     @State private var scale: CGFloat = 1
     @State private var lastScale: CGFloat = 1
     @State private var zoomTick = 0
@@ -2045,8 +2339,12 @@ private struct ZoomableImagePage: View {
                         MagnificationGesture()
                             .onChanged { value in
                                 scale = max(1, min(4, lastScale * value))
+                                onZoomChanged(scale > 1.01)
                             }
-                            .onEnded { _ in lastScale = scale }
+                            .onEnded { _ in
+                                lastScale = scale
+                                onZoomChanged(scale > 1.01)
+                            }
                     )
                     .onTapGesture(count: 2) {
                         zoomTick += 1
@@ -2054,6 +2352,7 @@ private struct ZoomableImagePage: View {
                             scale = scale > 1 ? 1 : 2
                             lastScale = scale
                         }
+                        onZoomChanged(scale > 1.01)
                     }
             case .failure:
                 Label("图片加载失败", systemImage: "photo")
@@ -2067,6 +2366,7 @@ private struct ZoomableImagePage: View {
         .onDisappear {
             scale = 1
             lastScale = 1
+            onZoomChanged(false)
         }
     }
 }

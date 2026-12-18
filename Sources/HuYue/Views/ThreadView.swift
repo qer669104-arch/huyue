@@ -123,18 +123,20 @@ struct ThreadView: View {
     }
 
     private func opCard(_ detail: ThreadDetail) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 13) {
             Text(detail.title)
                 .font(.title3.bold())
-                .lineSpacing(3)
+                .tracking(0.2)
+                .lineSpacing(4)
+                .foregroundStyle(.primary)
 
-            HStack(spacing: 8) {
+            HStack(spacing: 9) {
                 if let author = detail.authorName, !author.isEmpty {
                     ProfileTapTarget(ref: detail.authorPuid.map {
                         UserRef(puid: $0, nickname: author)
                     }) {
-                        HStack(spacing: 8) {
-                            InitialAvatarView(name: author, size: 30)
+                        HStack(spacing: 9) {
+                            InitialAvatarView(name: author, size: 34)
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(author)
                                     .font(.subheadline.weight(.semibold))
@@ -156,19 +158,19 @@ struct ThreadView: View {
             }
 
             if !detail.blocks.isEmpty {
-                Divider()
+                // Gradient divider: fades at both ends, theme-tinted
+                // in the middle, instead of a flat hairline.
+                LinearGradient(
+                    colors: [Color.clear,
+                             theme.accent.opacity(0.35),
+                             Color.primary.opacity(0.10),
+                             Color.clear],
+                    startPoint: .leading, endPoint: .trailing)
+                    .frame(height: 1)
                 ContentBlocksView(blocks: detail.blocks)
             }
         }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.cardBackground,
-                    in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.05), lineWidth: 1)
-        )
-        .shadow(color: Color.black.opacity(0.06), radius: 10, x: 0, y: 3)
+        .premiumCardStyle(padding: 17, cornerRadius: 22)
     }
 }
 
@@ -212,29 +214,21 @@ struct ReplyRowView: View {
                 }
                 Spacer()
                 if highlighted {
+                    // Lightbulb in a small glass chip (flat tint +
+                    // gloss, background layer only).
                     Image(systemName: "lightbulb.fill")
-                        .font(.footnote)
+                        .font(.footnote.weight(.semibold))
                         .foregroundStyle(.yellow)
+                        .frame(width: 28, height: 28)
+                        .flatTint(in: Circle(),
+                                  tint: Color.yellow.opacity(0.18))
                 }
             }
 
             if let quoteUser = reply.quoteUsername, !reply.quoteBlocks.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(theme.accent.opacity(0.55))
-                        .frame(width: 3)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("引用 \(quoteUser)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        ContentBlocksView(blocks: reply.quoteBlocks)
-                            .opacity(0.8)
-                    }
+                QuoteInsetView(username: quoteUser) {
+                    ContentBlocksView(blocks: reply.quoteBlocks)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.insetBackground,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
             ContentBlocksView(blocks: reply.blocks)
@@ -260,7 +254,8 @@ struct ReplyRowView: View {
             }
             .font(.caption.weight(.medium))
         }
-        .cardStyle(padding: 14)
+        .premiumCardStyle(padding: 15, cornerRadius: 20,
+                          highlighted: highlighted)
         .haptic(.impact(weight: .light), trigger: subRepliesTapTick)
         .sheet(isPresented: $showingSubReplies) {
             SubRepliesView(tid: tid, parent: reply)
@@ -470,22 +465,9 @@ struct SubReplyRowView: View {
             }
 
             if let quoteUser = reply.quoteUsername, !reply.quoteBlocks.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(theme.accent.opacity(0.55))
-                        .frame(width: 3)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("引用 \(quoteUser)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        ContentBlocksView(blocks: reply.quoteBlocks)
-                            .opacity(0.8)
-                    }
+                QuoteInsetView(username: quoteUser) {
+                    ContentBlocksView(blocks: reply.quoteBlocks)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.insetBackground,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
             ContentBlocksView(blocks: reply.blocks)
@@ -501,6 +483,6 @@ struct SubReplyRowView: View {
             }
             .font(.caption.weight(.medium))
         }
-        .cardStyle(padding: 14)
+        .premiumCardStyle(padding: 15, cornerRadius: 20)
     }
 }

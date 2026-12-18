@@ -402,24 +402,14 @@ struct MatchCommentRowView: View {
 
             if let parentUser = comment.parentUsername,
                let parentContent = comment.parentContent, !parentContent.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(theme.accent.opacity(0.55))
-                        .frame(width: 3)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("引用 \(parentUser)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(parentContent)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(4)
-                    }
+                QuoteInsetView(username: parentUser) {
+                    Text(parentContent)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
+                        .lineLimit(4)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.insetBackground,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
             if !comment.content.isEmpty {
@@ -450,7 +440,7 @@ struct MatchCommentRowView: View {
         }
 
         if showsCard {
-            content.cardStyle(padding: 14)
+            content.premiumCardStyle(padding: 15, cornerRadius: 20)
         } else {
             content
         }

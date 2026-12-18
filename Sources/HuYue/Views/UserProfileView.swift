@@ -341,25 +341,14 @@ struct UserProfileView: View {
 
             if let quoteUser = reply.quoteUsername,
                let quoteContent = reply.quoteContent, !quoteContent.isEmpty {
-                HStack(alignment: .top, spacing: 10) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(theme.accent.opacity(0.55))
-                        .frame(width: 3)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("引用 \(quoteUser)")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text(quoteContent)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(3)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                QuoteInsetView(username: quoteUser) {
+                    Text(quoteContent)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(3)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(Theme.insetBackground,
-                            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             }
 
             if !reply.content.isEmpty {
