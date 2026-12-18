@@ -11,6 +11,7 @@ struct HuYueApp: App {
                 .environmentObject(session)
                 .environmentObject(settings)
                 .preferredColorScheme(settings.colorScheme)
+                .tint(Theme.accent)
                 .onAppear {
                     HupuAPI.shared.cookieProvider = {
                         KeychainStore.read(key: "hupu-cookie")
@@ -21,16 +22,23 @@ struct HuYueApp: App {
 }
 
 struct RootView: View {
+    @State private var selectedTab = 0
+
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             ForumHomeView()
-                .tabItem { Label("论坛", systemImage: "bubble.left.and.bubble.right") }
+                .tabItem { Label("论坛", systemImage: "bubble.left.and.bubble.right.fill") }
+                .tag(0)
             MatchListView()
-                .tabItem { Label("赛事", systemImage: "sportscourt") }
+                .tabItem { Label("赛事", systemImage: "sportscourt.fill") }
+                .tag(1)
             SearchView()
                 .tabItem { Label("搜索", systemImage: "magnifyingglass") }
+                .tag(2)
             ProfileView()
-                .tabItem { Label("我的", systemImage: "person.crop.circle") }
+                .tabItem { Label("我的", systemImage: "person.crop.circle.fill") }
+                .tag(3)
         }
+        .haptic(.selection, trigger: selectedTab)
     }
 }

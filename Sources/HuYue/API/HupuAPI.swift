@@ -215,6 +215,51 @@ final class HupuAPI {
         )
     }
 
+    // MARK: - Forum: sub-replies （楼中楼）
+
+    struct SubReplyPage {
+        let replies: [Reply]
+        let hasMore: Bool
+    }
+
+    /// Verified guest-accessible 2026-12-18:
+    /// GET /api/v2/bbs-reply-detail/{tid}-{pid}[?maxpid={lastPid}]
+    /// returns data.replies (20 per page, pid ascending); pass the last
+    /// pid as maxpid for the next page. Cookie header is attached by get()
+    /// when the user is signed in, same as every other request.
+    func fetchSubReplies(tid: Int, pid: String, maxPid: String?) async throws -> SubReplyPage {
+        var components = URLComponents(string: "https://m.hupu.com/api/v2/bbs-reply-detail/\(tid)-\(pid)")!
+        if let maxPid, !maxPid.isEmpty {
+            components.queryItems = [URLQueryItem(name: "maxpid", value: maxPid)]
+        }
+        let root = try await getJSON(components.url!)
+        let data = Self.dict(root["data"])
+        let replies = Self.array(data["replies"]).compactMap { Self.parseSubReply($0) }
+        // Full page (20) means there may be more; a short/empty page ends it.
+        return SubReplyPage(replies: replies, hasMore: replies.count >= 20)
+    }
+
+    static func parseSubReply(_ raw: Any) -> Reply? {
+        let r = dict(raw)
+        guard let pid = str(r["pid"]) else { return nil }
+        let user = dict(r["user"])
+        // Quote shape differs from the SSR payload; parse tolerantly.
+        let quote = dict(r["quote"] ?? r["quote_info"])
+        let quoteUser = dict(quote["user"])
+        return Reply(
+            id: pid,
+            username: str(user["username"]) ?? "虎扑JR",
+            avatarURL: url(user["header"]),
+            blocks: parseHTML(str(r["content"]) ?? ""),
+            lightCount: int(r["lights"]) ?? int(r["light"]) ?? 0,
+            replyCount: int(r["replies"]) ?? 0,
+            timeText: nil,
+            isOP: (r["lz"] as? Bool) ?? ((int(r["is_lz"]) ?? 0) == 1),
+            quoteUsername: str(quote["username"]) ?? str(quoteUser["username"]),
+            quoteBlocks: parseHTML(str(quote["content"]) ?? "")
+        )
+    }
+
     // MARK: - HTML content parsing
 
     /// Splits Hupu post HTML into ordered text / image blocks.

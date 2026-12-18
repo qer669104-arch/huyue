@@ -22,6 +22,8 @@ final class ForumHomeViewModel: ObservableObject {
 
 struct ForumHomeView: View {
     @StateObject private var model = ForumHomeViewModel()
+    @State private var refreshSuccessTick = 0
+    @State private var refreshErrorTick = 0
 
     var body: some View {
         NavigationStack {
@@ -34,37 +36,133 @@ struct ForumHomeView: View {
                     }
                 } else {
                     List {
+                        headerBanner
+                            .cardRow(top: 8, bottom: 6)
+
                         ForEach(model.categories) { category in
-                            Section(category.name) {
+                            Section {
                                 ForEach(category.boards) { board in
-                                    NavigationLink(value: board) {
-                                        HStack(spacing: 12) {
-                                            AvatarView(url: board.logoURL, size: 38)
-                                            VStack(alignment: .leading, spacing: 2) {
-                                                Text(board.name)
-                                                if let count = board.countText {
-                                                    Text("\(count) 关注")
-                                                        .font(.caption)
-                                                        .foregroundStyle(.secondary)
-                                                }
-                                            }
-                                        }
+                                    CardLink(value: board) {
+                                        BoardRowView(board: board)
                                     }
+                                    .cardRow(top: 4, bottom: 4)
                                 }
+                            } header: {
+                                CardSectionHeader(
+                                    title: category.name,
+                                    systemImage: categoryIcon(for: category.name),
+                                    trailing: "\(category.boards.count) 个专区"
+                                )
+                                .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 0, trailing: 20))
                             }
                         }
                     }
-                    .listStyle(.insetGrouped)
+                    .groupedList()
                 }
             }
             .navigationTitle("论坛")
             .navigationDestination(for: Board.self) { board in
                 BoardView(board: board)
             }
-            .refreshable { await model.load() }
+            .refreshable {
+                await model.load()
+                if model.errorMessage == nil {
+                    refreshSuccessTick += 1
+                } else {
+                    refreshErrorTick += 1
+                }
+            }
+        .haptic(.success, trigger: refreshSuccessTick)
+        .haptic(.error, trigger: refreshErrorTick)
             .task {
                 if model.categories.isEmpty { await model.load() }
             }
         }
+    }
+
+    private var headerBanner: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "basketball.fill")
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 56, height: 56)
+                .background(Color.white.opacity(0.22),
+                            in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text("虎阅")
+                    .font(.title2.bold())
+                    .foregroundStyle(.white)
+                Text("步行街 · 赛事评分 · 只读刷帖")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            Spacer()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accentGradient,
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Theme.accent.opacity(0.35), radius: 12, x: 0, y: 6)
+    }
+
+    private func categoryIcon(for name: String) -> String {
+        if name.contains("篮球") || name.contains("NBA") || name.contains("CBA") {
+            return "basketball.fill"
+        }
+        if name.contains("足球") || name.contains("英超") || name.contains("欧冠") {
+            return "soccerball"
+        }
+        if name.contains("电竞") || name.contains("游戏") || name.contains("英雄联盟") {
+            return "gamecontroller.fill"
+        }
+        if name.contains("影视") || name.contains("电影") || name.contains("综艺") {
+            return "film.fill"
+        }
+        if name.contains("数码") || name.contains("科技") || name.contains("手机") {
+            return "cpu.fill"
+        }
+        if name.contains("汽车") || name.contains("车") {
+            return "car.fill"
+        }
+        if name.contains("音乐") {
+            return "music.note"
+        }
+        if name.contains("情感") || name.contains("生活") {
+            return "heart.fill"
+        }
+        if name.contains("健身") || name.contains("运动") || name.contains("跑步") {
+            return "figure.run"
+        }
+        if name.contains("综合") || name.contains("步行街") || name.contains("社区") {
+            return "bubble.left.and.bubble.right.fill"
+        }
+        return "square.grid.2x2.fill"
+    }
+}
+
+struct BoardRowView: View {
+    let board: Board
+
+    var body: some View {
+        HStack(spacing: 12) {
+            BoardLogoView(board: board, size: 46)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(board.name)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if let count = board.countText, !count.isEmpty {
+                    Label("\(count) 关注", systemImage: "person.2.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Image(systemName: "chevron.right")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color(uiColor: .tertiaryLabel))
+        }
+        .cardStyle(padding: 12)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }

@@ -48,6 +48,9 @@ final class BoardViewModel: ObservableObject {
 struct BoardView: View {
     let board: Board
     @StateObject private var model = BoardViewModel()
+    @State private var loadMoreTick = 0
+    @State private var refreshSuccessTick = 0
+    @State private var refreshErrorTick = 0
 
     var body: some View {
         Group {
@@ -59,13 +62,23 @@ struct BoardView: View {
                 }
             } else {
                 List {
+                    boardHeader
+                        .cardRow(top: 8, bottom: 6)
+
                     ForEach(model.threads) { thread in
-                        NavigationLink(value: thread) {
+                        CardLink(value: thread) {
                             ThreadRowView(thread: thread)
                         }
+                        .cardRow(top: 4, bottom: 4)
                         .onAppear {
                             if thread.id == model.threads.last?.id {
-                                Task { await model.loadMore() }
+                                Task {
+                                    let before = model.threads.count
+                                    await model.loadMore()
+                                    if model.threads.count > before {
+                                        loadMoreTick += 1
+                                    }
+                                }
                             }
                         }
                     }
@@ -75,14 +88,16 @@ struct BoardView: View {
                             ProgressView()
                             Spacer()
                         }
+                        .cardRow(top: 8, bottom: 12)
                     } else if !model.hasMore && !model.threads.isEmpty {
-                        Text("没有更多了")
+                        Text("— 没有更多了 —")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
+                            .cardRow(top: 8, bottom: 16)
                     }
                 }
-                .listStyle(.plain)
+                .groupedList()
             }
         }
         .navigationTitle(board.name)
@@ -90,47 +105,100 @@ struct BoardView: View {
         .navigationDestination(for: ThreadSummary.self) { thread in
             ThreadView(tid: thread.id, title: thread.title)
         }
-        .refreshable { await model.load(boardId: board.id) }
+        .refreshable {
+            await model.load(boardId: board.id)
+            if model.errorMessage == nil {
+                refreshSuccessTick += 1
+            } else {
+                refreshErrorTick += 1
+            }
+        }
+        .haptic(.success, trigger: refreshSuccessTick)
+        .haptic(.error, trigger: refreshErrorTick)
+        .haptic(.impact(weight: .light), trigger: loadMoreTick)
         .task {
             if model.threads.isEmpty { await model.load(boardId: board.id) }
         }
+    }
+
+    private var boardHeader: some View {
+        HStack(spacing: 12) {
+            BoardLogoView(board: board, size: 52)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(board.name)
+                    .font(.headline)
+                if let count = board.countText, !count.isEmpty {
+                    Label("\(count) 关注", systemImage: "person.2.fill")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("下拉刷新 · 上滑加载更多")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+        }
+        .cardStyle(padding: 14)
     }
 }
 
 struct ThreadRowView: View {
     let thread: ThreadSummary
 
+    private var isHot: Bool { thread.replies >= 200 || thread.recommendNum >= 1000 }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top, spacing: 6) {
-                if thread.isVideo {
-                    Image(systemName: "play.rectangle.fill")
-                        .foregroundStyle(.secondary)
-                        .font(.caption)
-                        .padding(.top, 3)
-                }
-                if thread.isVote {
-                    Image(systemName: "chart.bar.fill")
-                        .foregroundStyle(.secondary)
-                        .font(.caption)
-                        .padding(.top, 3)
-                }
-                Text(thread.title)
-                    .font(.body)
-                    .lineLimit(3)
-            }
-            HStack(spacing: 12) {
-                Text(thread.username)
-                if !thread.timeText.isEmpty {
-                    Text(thread.timeText)
+        VStack(alignment: .leading, spacing: 10) {
+            // Author line
+            HStack(spacing: 8) {
+                InitialAvatarView(name: thread.username, size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(thread.username)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !thread.timeText.isEmpty {
+                        Text(thread.timeText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
                 }
                 Spacer()
-                Label("\(thread.recommendNum)", systemImage: "hand.thumbsup")
-                Label("\(thread.replies)", systemImage: "bubble.right")
+                if isHot {
+                    BadgeView(text: "热帖", systemImage: "flame.fill", color: .red)
+                }
+                if thread.isVideo {
+                    BadgeView(text: "视频", systemImage: "play.fill", color: .blue)
+                }
+                if thread.isVote {
+                    BadgeView(text: "投票", systemImage: "chart.bar.fill", color: .purple)
+                }
             }
-            .font(.caption)
-            .foregroundStyle(.secondary)
+
+            // Title
+            Text(thread.title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineSpacing(3)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+
+            // Meta line
+            HStack(spacing: 16) {
+                Label(thread.recommendNum.formatted(),
+                      systemImage: thread.recommendNum > 0 ? "hand.thumbsup.fill" : "hand.thumbsup")
+                    .foregroundStyle(thread.recommendNum >= 100 ? Theme.accent : Color.secondary)
+                Label(thread.replies.formatted(), systemImage: "bubble.right.fill")
+                    .foregroundStyle(thread.replies >= 200 ? Color.red : Color.secondary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
+            }
+            .font(.caption.weight(.medium))
         }
-        .padding(.vertical, 4)
+        .cardStyle(padding: 14)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
     }
 }

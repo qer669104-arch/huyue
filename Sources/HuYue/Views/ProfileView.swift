@@ -5,69 +5,188 @@ struct ProfileView: View {
     @EnvironmentObject private var settings: SettingsStore
     @State private var cookieInput = ""
     @State private var showCookieHelp = false
+    @AppStorage(Haptics.storageKey) private var hapticFeedbackEnabled = true
+    @State private var sliderTick = 0
+    @State private var saveCookieTick = 0
+    @State private var logoutTick = 0
 
     var body: some View {
         NavigationStack {
             List {
-                Section("账号") {
+                Section {
+                    headerCard
+                        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 6, trailing: 16))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
+
+                Section {
                     if session.isLoggedIn {
-                        Label("已保存登录 Cookie", systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Button("退出登录", role: .destructive) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "checkmark.seal.fill", color: .green)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("已登录")
+                                    .font(.body.weight(.medium))
+                                Text("Cookie 已保存在本机钥匙串")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Button(role: .destructive) {
+                            logoutTick += 1
                             session.cookie = nil
                             cookieInput = ""
+                        } label: {
+                            HStack(spacing: 12) {
+                                IconTileView(systemImage: "rectangle.portrait.and.arrow.right", color: .red)
+                                Text("退出登录")
+                            }
                         }
                     } else {
-                        Text("游客模式可浏览论坛与赛事。粘贴登录 Cookie 后，请求会带上你的登录态。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
+                        HStack(alignment: .top, spacing: 12) {
+                            IconTileView(systemImage: "person.crop.circle.badge.questionmark", color: .gray)
+                            Text("游客模式可浏览论坛与赛事。粘贴登录 Cookie 后，请求会带上你的登录态。")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                         TextField("粘贴 Cookie", text: $cookieInput, axis: .vertical)
                             .lineLimit(3...6)
                             .font(.caption.monospaced())
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
-                        Button("保存 Cookie") {
+                        Button {
                             let trimmed = cookieInput.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !trimmed.isEmpty else { return }
+                            saveCookieTick += 1
                             session.cookie = trimmed
                             cookieInput = ""
+                        } label: {
+                            HStack(spacing: 12) {
+                                IconTileView(systemImage: "key.fill", color: Theme.accent)
+                                Text("保存 Cookie")
+                                    .foregroundStyle(.primary)
+                            }
                         }
                         .disabled(cookieInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Cookie 怎么获取？") { showCookieHelp = true }
+                        Button {
+                            showCookieHelp = true
+                        } label: {
+                            HStack(spacing: 12) {
+                                IconTileView(systemImage: "questionmark.circle.fill", color: .blue)
+                                Text("Cookie 怎么获取？")
+                                    .foregroundStyle(.primary)
+                            }
+                        }
                     }
+                } header: {
+                    Text("账号")
                 }
 
-                Section("阅读") {
-                    VStack(alignment: .leading) {
-                        Text("字号 \(Int(settings.fontScale * 100))%")
-                        Slider(value: $settings.fontScale, in: 0.85...1.3, step: 0.05)
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "textformat.size", color: .blue)
+                            Text("字号")
+                            Spacer()
+                            Text("\(Int(settings.fontScale * 100))%")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        Slider(value: $settings.fontScale, in: 0.85...1.3, step: 0.05) { editing in
+                            if !editing { sliderTick += 1 }
+                        }
                     }
-                    Toggle("加载图片", isOn: $settings.loadImages)
+                    Toggle(isOn: $settings.loadImages) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "photo.fill", color: .green)
+                            Text("加载图片")
+                        }
+                    }
+                    Toggle(isOn: $hapticFeedbackEnabled) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "waveform", color: .pink)
+                            Text("震动反馈")
+                        }
+                    }
+                } header: {
+                    Text("阅读")
                 }
 
-                Section("外观") {
-                    Picker("外观", selection: $settings.appearance) {
-                        Text("跟随系统").tag("system")
-                        Text("浅色").tag("light")
-                        Text("深色").tag("dark")
+                Section {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "circle.lefthalf.filled", color: .purple)
+                            Text("外观")
+                        }
+                        Picker("外观", selection: $settings.appearance) {
+                            Text("跟随系统").tag("system")
+                            Text("浅色").tag("light")
+                            Text("深色").tag("dark")
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
                     }
-                    .pickerStyle(.segmented)
+                } header: {
+                    Text("外观")
                 }
 
-                Section("关于") {
-                    LabeledContent("应用", value: "虎阅 1.0")
-                    Text("虎阅是个人使用的非官方只读客户端，与虎扑官方无关。内容来自虎扑公开页面，版权归原作者与虎扑所有。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                Section {
+                    HStack(spacing: 12) {
+                        IconTileView(systemImage: "basketball.fill", color: Theme.accent)
+                        Text("应用")
+                        Spacer()
+                        Text("虎阅 1.0")
+                            .foregroundStyle(.secondary)
+                    }
+                    HStack(alignment: .top, spacing: 12) {
+                        IconTileView(systemImage: "info.circle.fill", color: .gray)
+                        Text("虎阅是个人使用的非官方只读客户端，与虎扑官方无关。内容来自虎扑公开页面，版权归原作者与虎扑所有。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("关于")
                 }
             }
             .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+            .background(Theme.groupedBackground)
             .navigationTitle("我的")
+            .haptic(.selection, trigger: settings.appearance)
+            .haptic(.selection, trigger: settings.loadImages)
+            .haptic(.selection, trigger: hapticFeedbackEnabled)
+            .haptic(.selection, trigger: sliderTick)
+            .haptic(.success, trigger: saveCookieTick)
+            .haptic(.impact(weight: .light), trigger: logoutTick)
             .alert("获取 Cookie", isPresented: $showCookieHelp) {
                 Button("知道了", role: .cancel) {}
             } message: {
                 Text("在电脑浏览器登录 hupu.com 后，按 F12 打开开发者工具，在网络请求里复制 Cookie 一整行，粘贴到这里。\n\n警告：Cookie 等同于你的账号登录凭证，拿到它的人可以冒充你登录。只保存在本机钥匙串，不要发给任何人。")
             }
         }
+    }
+
+    private var headerCard: some View {
+        HStack(spacing: 14) {
+            Image(systemName: session.isLoggedIn ? "person.crop.circle.fill" : "person.crop.circle")
+                .font(.system(size: 44))
+                .foregroundStyle(.white)
+                .frame(width: 64, height: 64)
+                .background(Color.white.opacity(0.22), in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(session.isLoggedIn ? "已登录" : "游客模式")
+                    .font(.title3.bold())
+                    .foregroundStyle(.white)
+                Text(session.isLoggedIn ? "请求会带上你的登录态" : "浏览论坛与赛事无需登录")
+                    .font(.footnote)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+            Spacer()
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.accentGradient,
+                    in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Theme.accent.opacity(0.35), radius: 12, x: 0, y: 6)
     }
 }
