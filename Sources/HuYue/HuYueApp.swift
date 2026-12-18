@@ -1,10 +1,23 @@
 import SwiftUI
+import UIKit
+
+/// Keeps the app portrait-only except while the fullscreen video
+/// player is up (see OrientationLock in Components).
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     supportedInterfaceOrientationsFor window: UIWindow?)
+        -> UIInterfaceOrientationMask {
+        OrientationLock.mask
+    }
+}
 
 @main
 struct HuYueApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var session = SessionStore()
     @StateObject private var settings = SettingsStore()
     @StateObject private var theme = ThemeStore()
+    @StateObject private var history = HistoryStore()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -13,6 +26,7 @@ struct HuYueApp: App {
                 .environmentObject(session)
                 .environmentObject(settings)
                 .environmentObject(theme)
+                .environmentObject(history)
                 .preferredColorScheme(settings.colorScheme)
                 .tint(theme.accent)
                 .animation(Motion.elegant, value: theme.themeColorHex)

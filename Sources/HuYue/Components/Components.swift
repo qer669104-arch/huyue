@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import QuartzCore
 import AVKit
 import AVFoundation
 import ImageIO
@@ -433,10 +434,12 @@ struct LiveDotView: View {
 /// 强制 120Hz 高刷. Two halves:
 /// - Info.plist `CADisableMinimumFrameDurationOnPhone = true`
 ///   (project.yml) removes iOS's 60Hz cap on custom animations.
-/// - At runtime we request a high frame-rate range on the window
-///   layers. Scrolling ProMotion is largely system-driven; this
-///   asks for 80–120fps and lets animations run past 60, but the
-///   system can still throttle for power/thermals — no app can
+/// - At runtime a retained CADisplayLink requests a high
+///   frame-rate range (`preferredFrameRateRange` is a
+///   CADisplayLink property, iOS 15+ — not CALayer). Scrolling
+///   ProMotion is largely system-driven; this asks for
+///   80–120fps and lets animations run past 60, but the system
+///   can still throttle for power/thermals — no app can
 ///   literally force the panel refresh rate.
 enum HighRefreshRate {
     static let storageKey = "force120Hz"
@@ -447,17 +450,51 @@ enum HighRefreshRate {
 
     @MainActor
     static func apply(enabled: Bool) {
-        let range = enabled
-            ? CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
-            : CAFrameRateRange(minimum: 30, maximum: 120, preferred: 60)
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                window.layer.preferredFrameRateRange = range
-                window.rootViewController?.view.layer
-                    .preferredFrameRateRange = range
-            }
+        HighRefreshRateManager.shared.apply(enabled: enabled)
+    }
+}
+
+/// Owns the display link that carries the frame-rate request.
+/// The link's callback is a no-op: its presence on the main
+/// run loop with a high preferred range is what asks the
+/// system for high refresh. Turning the setting off
+/// invalidates and drops the link, restoring default pacing.
+@MainActor
+private final class HighRefreshRateManager {
+    static let shared = HighRefreshRateManager()
+
+    private var displayLink: CADisplayLink?
+    private let target = DisplayLinkTarget()
+
+    func apply(enabled: Bool) {
+        guard enabled else {
+            displayLink?.invalidate()
+            displayLink = nil
+            return
         }
+        let link: CADisplayLink
+        if let existing = displayLink {
+            link = existing
+        } else {
+            link = CADisplayLink(
+                target: target,
+                selector: #selector(DisplayLinkTarget.tick(_:))
+            )
+            link.add(to: .main, forMode: .common)
+            displayLink = link
+        }
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: 80, maximum: 120, preferred: 120
+        )
+        link.isPaused = false
+    }
+}
+
+/// Weak-target proxy so the display link (which retains its
+/// target) never forms a retain cycle with the manager.
+private final class DisplayLinkTarget: NSObject {
+    @objc func tick(_ link: CADisplayLink) {
+        // Intentionally empty — see HighRefreshRateManager.
     }
 }
 
@@ -1281,6 +1318,74 @@ extension URL: @retroactive Identifiable {
     public var id: String { absoluteString }
 }
 
+// MARK: - Search result row
+
+/// Thread search result card, shared by board search and the
+/// search tab. `showForum` is off inside a board (redundant there).
+struct SearchResultRowView: View {
+    @EnvironmentObject private var theme: ThemeStore
+    let item: SearchThreadItem
+    var showForum: Bool = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                InitialAvatarView(name: item.username, size: 28)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.username)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    if !item.timeText.isEmpty {
+                        Text(item.timeText)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if item.isVideo {
+                    BadgeView(text: "视频", systemImage: "play.fill", color: .blue)
+                }
+                if showForum, let forum = item.forumName, !forum.isEmpty {
+                    BadgeView(text: forum)
+                }
+            }
+
+            Text(item.title)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.primary)
+                .lineSpacing(3)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+
+            if let summary = item.summary, !summary.isEmpty {
+                Text(summary)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineSpacing(2)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+
+            HStack(spacing: 16) {
+                CountLabel(value: item.recommendNum,
+                           systemImage: item.recommendNum > 0 ? "hand.thumbsup.fill" : "hand.thumbsup",
+                           color: item.recommendNum >= 100 ? theme.accent : Color.secondary)
+                CountLabel(value: item.replies,
+                           systemImage: "bubble.right.fill",
+                           color: item.replies >= 200 ? Color.red : Color.secondary)
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Color(uiColor: .tertiaryLabel))
+            }
+            .font(.caption.weight(.medium))
+        }
+        .cardStyle(padding: 14)
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+}
+
 // MARK: - Video
 
 /// Ensures only one inline video plays at a time across the app.
@@ -1309,6 +1414,7 @@ struct VideoBlockView: View {
     @State private var started = false
     @State private var failed = false
     @State private var playTick = 0
+    @State private var showFullscreen = false
 
     private var aspectRatio: CGFloat {
         if let w = video.width, let h = video.height, w > 0, h > 0 {
@@ -1333,6 +1439,10 @@ struct VideoBlockView: View {
                     .frame(maxWidth: .infinity, maxHeight: settings.imageSize.videoHeightCap)
                     .background(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay(alignment: .topTrailing) {
+                        fullscreenButton
+                            .padding(10)
+                    }
                     .onReceive(player.currentItem!.publisher(for: \.status)) { status in
                         if status == .failed {
                             withAnimation(Motion.elegant) { failed = true }
@@ -1342,6 +1452,40 @@ struct VideoBlockView: View {
             } else {
                 posterButton
                     .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                    .overlay(alignment: .topTrailing) {
+                        fullscreenButton
+                            .padding(10)
+                    }
+            }
+        }
+        .fullScreenCover(isPresented: $showFullscreen, onDismiss: {
+            // Back to inline: keep position, paused.
+            player?.pause()
+        }) {
+            if let player {
+                ZStack(alignment: .topLeading) {
+                    FullscreenVideoView(player: player)
+                        .ignoresSafeArea()
+                    // Fallback close: AVPlayerViewController's own
+                    // done button does not always dismiss when
+                    // hosted inside a SwiftUI fullScreenCover.
+                    Button {
+                        showFullscreen = false
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .frame(width: 34, height: 34)
+                            .liquidGlass(in: Circle(),
+                                         tint: Color.black.opacity(0.35),
+                                         interactive: true)
+                    }
+                    .buttonStyle(.springyCard(scale: 0.9))
+                    .padding(.leading, 16)
+                    .padding(.top, 8)
+                    .accessibilityLabel("退出全屏")
+                }
+                .background(Color.black)
             }
         }
         .animation(Motion.elegant, value: started)
@@ -1414,19 +1558,119 @@ struct VideoBlockView: View {
         .buttonStyle(.springyCard(scale: 0.985))
     }
 
-    private func startPlayback() {
+    /// Explicit fullscreen entry. SwiftUI's inline VideoPlayer does
+    /// not reliably show its own fullscreen button inside a List
+    /// card, so we present AVPlayerViewController ourselves with
+    /// the same AVPlayer (position carries over).
+    private var fullscreenButton: some View {
+        Button {
+            playTick += 1
+            openFullscreen()
+        } label: {
+            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 32)
+                .liquidGlass(in: Circle(), tint: Color.black.opacity(0.35),
+                             interactive: true)
+        }
+        .buttonStyle(.springyCard(scale: 0.9))
+        .accessibilityLabel("全屏播放")
+    }
+
+    private func ensurePlayer() -> AVPlayer {
+        if let player, !failed { return player }
         // Sound even with the silent switch on, like the official app.
         try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
         try? AVAudioSession.sharedInstance().setActive(true)
         let item = AVPlayerItem(url: video.url)
         let newPlayer = AVPlayer(playerItem: item)
         player = newPlayer
+        failed = false
+        VideoPlaybackCoordinator.shared.claim(newPlayer)
+        return newPlayer
+    }
+
+    private func startPlayback() {
+        let player = ensurePlayer()
         withAnimation(Motion.elegant) {
-            failed = false
             started = true
         }
-        VideoPlaybackCoordinator.shared.claim(newPlayer)
-        newPlayer.play()
+        player.play()
+    }
+
+    private func openFullscreen() {
+        let player = ensurePlayer()
+        started = true
+        showFullscreen = true
+        player.play()
+    }
+}
+
+/// App-wide orientation lock. The app UI is portrait-only; the
+/// fullscreen player temporarily allows landscape. Info.plist
+/// lists portrait + both landscapes (a VC cannot exceed the plist
+/// on iPhone), and the app delegate returns this mask, so the
+/// rest of the UI never rotates.
+enum OrientationLock {
+    static var mask: UIInterfaceOrientationMask = .portrait
+
+    static func allowLandscape() {
+        mask = .allButUpsideDown
+        requestUpdate()
+    }
+
+    static func lockPortrait() {
+        mask = .portrait
+        requestUpdate()
+    }
+
+    private static func requestUpdate() {
+        guard let scene = UIApplication.shared.connectedScenes
+            .first(where: { $0.activationState == .foregroundActive })
+            as? UIWindowScene else { return }
+        scene.requestGeometryUpdate(
+            UIWindowScene.GeometryPreferences.iOS(interfaceOrientations: mask))
+        scene.windows.first?.rootViewController?
+            .setNeedsUpdateOfSupportedInterfaceOrientations()
+    }
+}
+
+/// AVPlayerViewController that may rotate to landscape while the
+/// rest of the app stays portrait.
+final class FullscreenPlayerViewController: AVPlayerViewController {
+    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
+        .allButUpsideDown
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        OrientationLock.allowLandscape()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        OrientationLock.lockPortrait()
+    }
+}
+
+struct FullscreenVideoView: UIViewControllerRepresentable {
+    let player: AVPlayer
+
+    func makeUIViewController(context: Context) -> FullscreenPlayerViewController {
+        let controller = FullscreenPlayerViewController()
+        controller.player = player
+        controller.showsPlaybackControls = true
+        controller.allowsPictureInPicturePlayback = true
+        controller.videoGravity = .resizeAspect
+        return controller
+    }
+
+    func updateUIViewController(_ controller: FullscreenPlayerViewController,
+                                context: Context) {
+        if controller.player !== player {
+            controller.player = player
+        }
     }
 }
 

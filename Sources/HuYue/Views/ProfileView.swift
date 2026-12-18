@@ -4,6 +4,7 @@ struct ProfileView: View {
     @EnvironmentObject private var theme: ThemeStore
     @EnvironmentObject private var session: SessionStore
     @EnvironmentObject private var settings: SettingsStore
+    @EnvironmentObject private var history: HistoryStore
     @State private var cookieInput = ""
     @State private var showCookieHelp = false
     @AppStorage(Haptics.storageKey) private var hapticFeedbackEnabled = true
@@ -193,6 +194,35 @@ struct ProfileView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        HistoryView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "clock.arrow.circlepath", color: .teal)
+                            Text("历史记录")
+                            Spacer()
+                            if !history.entries.isEmpty {
+                                Text("\(history.entries.count) 条")
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Toggle(isOn: $settings.historyEnabled) {
+                        HStack(spacing: 12) {
+                            IconTileView(systemImage: "clock.fill", color: .gray)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("记录浏览历史")
+                                Text("看过的帖子和比赛保存在本机，最多 200 条")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("历史")
+                }
+
+                Section {
                     HStack(spacing: 12) {
                         IconTileView(systemImage: "basketball.fill", color: theme.accent)
                         Text("应用")
@@ -220,6 +250,7 @@ struct ProfileView: View {
             .haptic(.selection, trigger: settings.backgroundStyleRaw)
             .haptic(.selection, trigger: hapticFeedbackEnabled)
             .haptic(.selection, trigger: force120Hz)
+            .haptic(.selection, trigger: settings.historyEnabled)
             .onChange(of: force120Hz) { _, enabled in
                 HighRefreshRate.apply(enabled: enabled)
             }

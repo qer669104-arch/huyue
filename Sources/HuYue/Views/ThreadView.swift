@@ -20,6 +20,7 @@ final class ThreadViewModel: ObservableObject {
 
 struct ThreadView: View {
     @EnvironmentObject private var theme: ThemeStore
+    @EnvironmentObject private var history: HistoryStore
     let tid: Int
     let title: String
     @StateObject private var model = ThreadViewModel()
@@ -113,6 +114,11 @@ struct ThreadView: View {
         .haptic(.impact(weight: .light), trigger: shareTick)
         .task {
             if model.detail == nil { await model.load(tid: tid) }
+            if let detail = model.detail {
+                history.recordThread(tid: detail.tid, title: detail.title,
+                                     author: detail.authorName,
+                                     boardName: detail.boardName)
+            }
         }
     }
 

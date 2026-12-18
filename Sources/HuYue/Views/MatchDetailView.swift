@@ -47,6 +47,7 @@ final class MatchDetailViewModel: ObservableObject {
 
 struct MatchDetailView: View {
     @EnvironmentObject private var theme: ThemeStore
+    @EnvironmentObject private var history: HistoryStore
     let match: Match
     @StateObject private var model = MatchDetailViewModel()
     @State private var selectedPlayer: PlayerRating?
@@ -83,6 +84,7 @@ struct MatchDetailView: View {
                 .presentationDragIndicator(.visible)
         }
         .task {
+            history.recordMatch(match)
             if model.teams.isEmpty { await model.load(match: match) }
         }
     }

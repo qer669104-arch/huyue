@@ -65,6 +65,16 @@ struct ForumHomeView: View {
                 }
             }
             .navigationTitle("论坛")
+            .toolbar {
+                ToolbarItem(placement: .primaryAction) {
+                    NavigationLink {
+                        HistoryView()
+                    } label: {
+                        Image(systemName: "clock.arrow.circlepath")
+                    }
+                    .accessibilityLabel("历史记录")
+                }
+            }
             .navigationDestination(item: $selectedBoard) { board in
                 BoardView(board: board)
             }

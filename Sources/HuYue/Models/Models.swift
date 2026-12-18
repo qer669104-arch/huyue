@@ -176,7 +176,7 @@ struct ThreadDetail {
     var url: URL { URL(string: "https://m.hupu.com/bbs/\(tid).html")! }
 }
 
-enum League: String, CaseIterable, Identifiable {
+enum League: String, CaseIterable, Identifiable, Codable {
     case nba = "nba"
     case cba = "cba"
     case epl = "epl"
@@ -201,7 +201,7 @@ struct MatchDay: Identifiable, Hashable {
     let matches: [Match]
 }
 
-struct Match: Identifiable, Hashable {
+struct Match: Identifiable, Hashable, Codable {
     let id: String       // matchId
     let league: League
     let homeName: String
@@ -312,6 +312,24 @@ struct UserReplyItem: Identifiable, Hashable {
     let quoteUsername: String?
     let quoteContent: String?
     var quotePuid: String? = nil
+}
+
+/// One result from the global thread search
+/// (`/api/v2/search2?type=posts`). `fid` is the board topicId
+/// (verified: 恋爱区 fid 6 = topicId 6, 篮球资讯 502 = 502), which
+/// is how board-scoped search filters these results.
+struct SearchThreadItem: Identifiable, Hashable {
+    let id: Int                   // tid
+    let title: String
+    let username: String
+    let replies: Int
+    let recommendNum: Int
+    let lights: Int
+    let forumName: String?
+    let fid: Int?
+    let isVideo: Bool
+    let summary: String?
+    let timeText: String
 }
 
 struct TeamRatings: Identifiable, Hashable {

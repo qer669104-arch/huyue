@@ -68,6 +68,7 @@ final class SettingsStore: ObservableObject {
     @AppStorage("appearance") var appearance: String = "system"
     @AppStorage("imageSize") var imageSizeRaw: String = ImageSizeOption.medium.rawValue
     @AppStorage("backgroundStyle") var backgroundStyleRaw: String = BackgroundStyleOption.ambient.rawValue
+    @AppStorage(HistoryStore.enabledKey) var historyEnabled: Bool = true
 
     var backgroundStyle: BackgroundStyleOption {
         get { BackgroundStyleOption(rawValue: backgroundStyleRaw) ?? .ambient }

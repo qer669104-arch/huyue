@@ -167,6 +167,83 @@ final class HupuAPI {
         return ThreadPage(threads: threads, nextCursor: (next?.isEmpty == false) ? next : nil)
     }
 
+    // MARK: - Forum: thread search
+
+    struct SearchPage {
+        let items: [SearchThreadItem]
+        let hasNextPage: Bool
+        let totalCount: Int
+    }
+
+    /// Global thread search, the same endpoint the mobile search page
+    /// uses (`/api/v2/search2?keyword=&puid=0&type=posts&topicId=0
+    /// &page=`), verified guest-accessible 2026-12-18. Note: the
+    /// `topicId` parameter is IGNORED by the server (topicId=1 and
+    /// topicId=0 returned byte-identical results), so board-scoped
+    /// search filters by each result's `fid` (= board topicId)
+    /// client-side while scanning pages.
+    func searchThreads(keyword: String, page: Int) async throws -> SearchPage {
+        var components = URLComponents(string: "https://m.hupu.com/api/v2/search2")!
+        components.queryItems = [
+            URLQueryItem(name: "keyword", value: keyword),
+            URLQueryItem(name: "puid", value: "0"),
+            URLQueryItem(name: "type", value: "posts"),
+            URLQueryItem(name: "topicId", value: "0"),
+            URLQueryItem(name: "page", value: String(page))
+        ]
+        let root = try await getJSON(components.url!)
+        let result = Self.dict(Self.dict(root["data"])["result"])
+        let items: [SearchThreadItem] = Self.array(result["data"]).compactMap { raw in
+            let t = Self.dict(raw)
+            guard let tid = Self.int(t["id"]), let title = Self.str(t["title"]) else { return nil }
+            return SearchThreadItem(
+                id: tid,
+                title: title,
+                username: Self.str(t["username"]) ?? "虎扑JR",
+                replies: Self.int(t["replies"]) ?? 0,
+                recommendNum: Self.int(t["recNum"]) ?? 0,
+                lights: Self.int(t["lights"]) ?? 0,
+                forumName: Self.str(t["forum_name"]),
+                fid: Self.int(t["fid"]),
+                isVideo: (Self.int(t["isMovie"]) ?? 0) != 0 || (t["movie"] as? Bool) == true,
+                summary: Self.plainText(Self.str(t["content"])),
+                timeText: Self.relativeTimeText(epoch: Self.int(t["addtime"]))
+            )
+        }
+        return SearchPage(
+            items: items,
+            hasNextPage: (Self.int(result["hasNextPage"]) ?? 0) != 0,
+            totalCount: Self.int(result["count"]) ?? items.count
+        )
+    }
+
+    /// Strips HTML tags (search summaries wrap the keyword in
+    /// `<font color=...>`) and collapses whitespace.
+    static func plainText(_ html: String?) -> String? {
+        guard let html, !html.isEmpty else { return nil }
+        let stripped = html.replacingOccurrences(
+            of: "<[^>]+>", with: "", options: .regularExpression)
+        let collapsed = stripped
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        return collapsed.isEmpty ? nil : collapsed
+    }
+
+    static func relativeTimeText(epoch: Int?) -> String {
+        guard let epoch, epoch > 0 else { return "" }
+        let date = Date(timeIntervalSince1970: TimeInterval(epoch))
+        let seconds = Date().timeIntervalSince(date)
+        if seconds < 60 { return "刚刚" }
+        if seconds < 3600 { return "\(Int(seconds / 60))分钟前" }
+        if seconds < 86400 { return "\(Int(seconds / 3600))小时前" }
+        if seconds < 86400 * 30 { return "\(Int(seconds / 86400))天前" }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
     // MARK: - Forum: thread detail
 
     func fetchThread(tid: Int) async throws -> ThreadDetail {

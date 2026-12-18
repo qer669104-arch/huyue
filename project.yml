@@ -24,6 +24,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         NSPhotoLibraryAddUsageDescription: 保存帖子中的图片到相册
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: true

@@ -43,19 +43,107 @@ final class BoardViewModel: ObservableObject {
     }
 
     var hasMore: Bool { cursor != nil }
+
+    // MARK: - Board-scoped search
+    //
+    // The search endpoint ignores its topicId parameter (verified
+    // 2026-12-18), so this scans global search pages and keeps
+    // results whose fid equals this board's topicId. Pages are
+    // fetched in parallel batches of 4 until enough matches are
+    // collected or the scan budget runs out; loadMoreSearch
+    // continues scanning from where it stopped.
+
+    @Published var searchResults: [SearchThreadItem] = []
+    @Published var isSearching = false
+    @Published var isLoadingMoreSearch = false
+    @Published var searchError: String?
+    @Published var searchExhausted = false
+
+    private var searchKeyword = ""
+    private var nextSearchPage = 1
+    private var searchHasNextPage = true
+
+    func search(keyword: String, boardId: Int) async {
+        self.boardId = boardId
+        searchKeyword = keyword
+        searchResults = []
+        searchError = nil
+        searchExhausted = false
+        nextSearchPage = 1
+        searchHasNextPage = true
+        isSearching = true
+        await scanSearchPages(target: 12, budget: 12)
+        isSearching = false
+    }
+
+    func loadMoreSearch() async {
+        guard !isSearching, !isLoadingMoreSearch, !searchExhausted else { return }
+        isLoadingMoreSearch = true
+        await scanSearchPages(target: searchResults.count + 12, budget: 12)
+        isLoadingMoreSearch = false
+    }
+
+    private func scanSearchPages(target: Int, budget: Int) async {
+        var scanned = 0
+        while searchResults.count < target, scanned < budget, searchHasNextPage {
+            let batch = min(4, budget - scanned)
+            let startPage = nextSearchPage
+            let keyword = searchKeyword
+            let pages: [(Int, HupuAPI.SearchPage?)] = await withTaskGroup(
+                of: (Int, HupuAPI.SearchPage?).self
+            ) { group in
+                for offset in 0..<batch {
+                    let page = startPage + offset
+                    group.addTask {
+                        (page, try? await HupuAPI.shared.searchThreads(
+                            keyword: keyword, page: page))
+                    }
+                }
+                var collected: [(Int, HupuAPI.SearchPage?)] = []
+                for await result in group { collected.append(result) }
+                return collected.sorted { $0.0 < $1.0 }
+            }
+            var anySuccess = false
+            for (_, page) in pages {
+                scanned += 1
+                nextSearchPage += 1
+                guard let page else { continue }
+                anySuccess = true
+                let known = Set(searchResults.map(\.id))
+                searchResults += page.items.filter {
+                    $0.fid == boardId && !known.contains($0.id)
+                }
+                if !page.hasNextPage || page.items.isEmpty {
+                    searchHasNextPage = false
+                }
+            }
+            if !anySuccess {
+                searchError = "搜索失败，检查网络后重试"
+                searchHasNextPage = false
+            }
+        }
+        searchExhausted = !searchHasNextPage
+    }
 }
 
 struct BoardView: View {
     let board: Board
     @StateObject private var model = BoardViewModel()
     @State private var selectedThread: ThreadSummary?
+    @State private var selectedSearchItem: SearchThreadItem?
+    @State private var searchQuery = ""
+    @State private var submittedKeyword = ""
     @State private var loadMoreTick = 0
     @State private var refreshSuccessTick = 0
     @State private var refreshErrorTick = 0
 
+    private var isSearchMode: Bool { !submittedKeyword.isEmpty }
+
     var body: some View {
         Group {
-            if model.isLoading && model.threads.isEmpty {
+            if isSearchMode {
+                searchResultsList
+            } else if model.isLoading && model.threads.isEmpty {
                 LoadingStateView()
             } else if let error = model.errorMessage, model.threads.isEmpty {
                 ErrorStateView(message: error) {
@@ -109,8 +197,24 @@ struct BoardView: View {
         }
         .navigationTitle(board.name)
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $searchQuery,
+                    prompt: "搜索「\(board.name)」内帖子")
+        .onSubmit(of: .search) {
+            let keyword = searchQuery.trimmingCharacters(in: .whitespaces)
+            guard !keyword.isEmpty else { return }
+            submittedKeyword = keyword
+            Task { await model.search(keyword: keyword, boardId: board.id) }
+        }
+        .onChange(of: searchQuery) { _, newValue in
+            if newValue.trimmingCharacters(in: .whitespaces).isEmpty {
+                submittedKeyword = ""
+            }
+        }
         .navigationDestination(item: $selectedThread) { thread in
             ThreadView(tid: thread.id, title: thread.title)
+        }
+        .navigationDestination(item: $selectedSearchItem) { item in
+            ThreadView(tid: item.id, title: item.title)
         }
         .refreshable {
             await model.load(boardId: board.id)
@@ -126,6 +230,108 @@ struct BoardView: View {
         .task {
             if model.threads.isEmpty { await model.load(boardId: board.id) }
         }
+    }
+
+    private var searchResultsList: some View {
+        List {
+            Section {
+                if model.isSearching && model.searchResults.isEmpty {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text("正在「\(board.name)」内搜索「\(submittedKeyword)」…")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .cardStyle(padding: 18)
+                    .cardRow(top: 8, bottom: 8)
+                } else if let error = model.searchError, model.searchResults.isEmpty {
+                    VStack(spacing: 10) {
+                        Label(error, systemImage: "wifi.slash")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                        Button("重试") {
+                            Task {
+                                await model.search(keyword: submittedKeyword,
+                                                   boardId: board.id)
+                            }
+                        }
+                        .prominentActionButtonStyle()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .cardStyle(padding: 18)
+                    .cardRow(top: 8, bottom: 8)
+                } else if model.searchResults.isEmpty {
+                    ContentUnavailableView(
+                        "「\(board.name)」内没找到「\(submittedKeyword)」",
+                        systemImage: "magnifyingglass",
+                        description: Text(model.searchExhausted
+                            ? "换个关键词试试"
+                            : "已扫描的结果里没有，点下方继续搜索更多")
+                    )
+                    .cardStyle(padding: 8)
+                    .fadeInOnAppear()
+                    .cardRow(top: 8, bottom: 8)
+                } else {
+                    ForEach(Array(model.searchResults.enumerated()), id: \.element.id) { index, item in
+                        CardLink(selection: $selectedSearchItem, value: item) {
+                            SearchResultRowView(item: item, showForum: false)
+                        }
+                        .staggeredEntrance(id: "board-search-\(item.id)", index: index)
+                        .cardRow(top: 4, bottom: 4)
+                        .onAppear {
+                            if item.id == model.searchResults.last?.id {
+                                Task {
+                                    let before = model.searchResults.count
+                                    await model.loadMoreSearch()
+                                    if model.searchResults.count > before {
+                                        loadMoreTick += 1
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if model.isLoadingMoreSearch {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                            .controlSize(.small)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 9)
+                            .liquidGlassCapsule()
+                        Spacer()
+                    }
+                    .cardRow(top: 8, bottom: 12)
+                } else if model.searchExhausted && !model.isSearching {
+                    Text(model.searchResults.isEmpty
+                         ? "— 已搜索全部结果 —"
+                         : "— 没有更多了 —")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                        .cardRow(top: 8, bottom: 16)
+                } else if !model.isSearching {
+                    Button {
+                        Task { await model.loadMoreSearch() }
+                    } label: {
+                        Text("继续搜索更多")
+                            .font(.subheadline.weight(.medium))
+                            .frame(maxWidth: .infinity)
+                    }
+                    .prominentActionButtonStyle()
+                    .cardRow(top: 8, bottom: 16)
+                }
+            } header: {
+                CardSectionHeader(title: "搜索结果",
+                                  systemImage: "magnifyingglass",
+                                  trailing: model.searchResults.isEmpty
+                                      ? nil : "\(model.searchResults.count) 条")
+                    .listRowInsets(EdgeInsets(top: 6, leading: 20, bottom: 0, trailing: 20))
+            }
+        }
+        .groupedList()
     }
 
     private var boardHeader: some View {
