@@ -1,0 +1,94 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          ls /Applications | grep -i xcode || true
+          XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$XCODE" ]; then XCODE=/Applications/Xcode.app; fi
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          xcodebuild -version
+
+      - name: Generate app icon if missing
+        run: |
+          python3 - <<'PY'
+          import struct, zlib, os
+          W=H=1024
+          out="Resources/Assets.xcassets/AppIcon.appiconset/icon-1024.png"
+          if os.path.exists(out):
+              print("icon exists, skip"); raise SystemExit
+          os.makedirs(os.path.dirname(out), exist_ok=True)
+          def chunk(t,d):
+              c=struct.pack(">I",len(d))+t+d
+              return c+struct.pack(">I",zlib.crc32(t+d)&0xffffffff)
+          rows=[]
+          for y in range(H):
+              row=bytearray(b"\x00")
+              for x in range(W):
+                  t=(x+y)/(2*(W-1))
+                  r=int(249+(234-249)*t); g=int(115+(88-115)*t); b=int(22+(12-22)*t)
+                  dx,dy=x-512,y-512
+                  d2=dx*dx+dy*dy
+                  if d2<=300**2:
+                      r,g,b=255,255,255
+                      if abs(dx)<=10 or abs(dy)<=10 or abs((dx*dx+dy*dy)**0.5-190)<=10:
+                          r,g,b=234,88,12
+                  row+=bytes((r,g,b))
+              rows.append(bytes(row))
+          raw=b"".join(rows)
+          png=b"\x89PNG\r\n\x1a\n"
+          png+=chunk(b"IHDR",struct.pack(">IIBBBBB",W,H,8,2,0,0,0))
+          png+=chunk(b"IDAT",zlib.compress(raw,6))
+          png+=chunk(b"IEND",b"")
+          open(out,"wb").write(png)
+          print("icon generated", len(png))
+          PY
+
+      - name: Install XcodeGen and generate project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+          ls -la
+
+      - name: Build (unsigned)
+        run: |
+          xcodebuild \
+            -project HuYue.xcodeproj \
+            -scheme HuYue \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products -maxdepth 2 -name "*.app" -path "*Release-iphoneos*" | head -n 1)
+          echo "App: $APP"
+          test -n "$APP"
+          rm -rf Payload HupuNative-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry HupuNative-unsigned.ipa Payload
+          ls -lh HupuNative-unsigned.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: HupuNative-unsigned-ipa
+          path: HupuNative-unsigned.ipa
+          if-no-files-found: error
