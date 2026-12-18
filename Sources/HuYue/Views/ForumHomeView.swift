@@ -22,6 +22,7 @@ final class ForumHomeViewModel: ObservableObject {
 
 struct ForumHomeView: View {
     @StateObject private var model = ForumHomeViewModel()
+    @State private var selectedBoard: Board?
     @State private var refreshSuccessTick = 0
     @State private var refreshErrorTick = 0
 
@@ -42,7 +43,7 @@ struct ForumHomeView: View {
                         ForEach(model.categories) { category in
                             Section {
                                 ForEach(category.boards) { board in
-                                    CardLink(value: board) {
+                                    CardLink(selection: $selectedBoard, value: board) {
                                         BoardRowView(board: board)
                                     }
                                     .cardRow(top: 4, bottom: 4)
@@ -61,7 +62,7 @@ struct ForumHomeView: View {
                 }
             }
             .navigationTitle("论坛")
-            .navigationDestination(for: Board.self) { board in
+            .navigationDestination(item: $selectedBoard) { board in
                 BoardView(board: board)
             }
             .refreshable {

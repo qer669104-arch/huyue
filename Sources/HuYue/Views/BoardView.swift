@@ -48,6 +48,7 @@ final class BoardViewModel: ObservableObject {
 struct BoardView: View {
     let board: Board
     @StateObject private var model = BoardViewModel()
+    @State private var selectedThread: ThreadSummary?
     @State private var loadMoreTick = 0
     @State private var refreshSuccessTick = 0
     @State private var refreshErrorTick = 0
@@ -66,7 +67,7 @@ struct BoardView: View {
                         .cardRow(top: 8, bottom: 6)
 
                     ForEach(model.threads) { thread in
-                        CardLink(value: thread) {
+                        CardLink(selection: $selectedThread, value: thread) {
                             ThreadRowView(thread: thread)
                         }
                         .cardRow(top: 4, bottom: 4)
@@ -102,7 +103,7 @@ struct BoardView: View {
         }
         .navigationTitle(board.name)
         .navigationBarTitleDisplayMode(.inline)
-        .navigationDestination(for: ThreadSummary.self) { thread in
+        .navigationDestination(item: $selectedThread) { thread in
             ThreadView(tid: thread.id, title: thread.title)
         }
         .refreshable {

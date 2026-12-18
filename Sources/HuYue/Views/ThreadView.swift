@@ -323,7 +323,6 @@ struct SubRepliesContentView: View {
     var showsDoneButton: Bool = false
     @StateObject private var model = SubRepliesViewModel()
     @Environment(\.dismiss) private var dismiss
-    @State private var rowTapTick = 0
     @State private var loadMoreTick = 0
     @State private var doneTick = 0
 
@@ -382,7 +381,6 @@ struct SubRepliesContentView: View {
                     }
                 }
             }
-            .haptic(.impact(weight: .light), trigger: rowTapTick)
             .haptic(.impact(weight: .light), trigger: loadMoreTick)
             .haptic(.impact(weight: .light), trigger: doneTick)
             .task { await model.load(tid: tid, pid: parent.id) }
@@ -391,16 +389,16 @@ struct SubRepliesContentView: View {
     @ViewBuilder
     private func subReplyRow(_ reply: Reply) -> some View {
         if reply.replyCount > 0 {
-            ZStack {
+            // Whole card is the link label (full-size tap target).
+            // No tap gesture/haptic here: navigation correctness first,
+            // and inner image buttons in the card keep their own taps.
+            NavigationLink {
+                SubRepliesContentView(tid: tid, parent: reply)
+            } label: {
                 SubReplyRowView(reply: reply)
-                NavigationLink {
-                    SubRepliesContentView(tid: tid, parent: reply)
-                } label: {
-                    EmptyView()
-                }
-                .opacity(0)
+                    .contentShape(Rectangle())
             }
-            .simultaneousGesture(TapGesture().onEnded { rowTapTick += 1 })
+            .buttonStyle(.plain)
         } else {
             SubReplyRowView(reply: reply)
         }

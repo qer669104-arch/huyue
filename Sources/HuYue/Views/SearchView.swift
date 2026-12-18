@@ -25,6 +25,7 @@ final class SearchViewModel: ObservableObject {
 struct SearchView: View {
     @StateObject private var model = SearchViewModel()
     @State private var query = ""
+    @State private var selectedBoard: Board?
     @State private var hotWordTapTick = 0
 
     var body: some View {
@@ -34,7 +35,7 @@ struct SearchView: View {
                 if !matched.isEmpty {
                     Section {
                         ForEach(matched) { board in
-                            CardLink(value: board) {
+                            CardLink(selection: $selectedBoard, value: board) {
                                 BoardRowView(board: board)
                             }
                             .cardRow(top: 4, bottom: 4)
@@ -100,7 +101,7 @@ struct SearchView: View {
             .groupedList()
             .navigationTitle("搜索")
             .searchable(text: $query, prompt: "搜索专区")
-            .navigationDestination(for: Board.self) { board in
+            .navigationDestination(item: $selectedBoard) { board in
                 BoardView(board: board)
             }
             .haptic(.impact(weight: .light), trigger: hotWordTapTick)

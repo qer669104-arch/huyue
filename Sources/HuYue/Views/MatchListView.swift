@@ -28,6 +28,7 @@ final class MatchListViewModel: ObservableObject {
 struct MatchListView: View {
     @State private var league: League = .nba
     @StateObject private var model = MatchListViewModel()
+    @State private var selectedMatch: Match?
     @State private var refreshSuccessTick = 0
     @State private var refreshErrorTick = 0
 
@@ -56,7 +57,7 @@ struct MatchListView: View {
                                 ForEach(model.days) { day in
                                     Section {
                                         ForEach(day.matches) { match in
-                                            CardLink(value: match) {
+                                            CardLink(selection: $selectedMatch, value: match) {
                                                 MatchRowView(match: match)
                                             }
                                             .cardRow(top: 4, bottom: 4)
@@ -81,7 +82,7 @@ struct MatchListView: View {
             }
             .background(Theme.groupedBackground)
             .navigationTitle("赛事")
-            .navigationDestination(for: Match.self) { match in
+            .navigationDestination(item: $selectedMatch) { match in
                 MatchDetailView(match: match)
             }
             .refreshable {

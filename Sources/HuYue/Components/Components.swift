@@ -84,22 +84,28 @@ extension View {
     }
 }
 
-/// NavigationLink whose system chevron/highlight is hidden; the card
-/// content provides its own chevron. Keeps card corners clean.
+/// Tappable card that pushes via the parent's
+/// `.navigationDestination(item: $selection)`. A plain Button wrapping
+/// the whole card: the full card frame is the tap target, no system
+/// chevron/highlight, and the haptic fires in the action so it can
+/// never block navigation. (The previous transparent-overlay
+/// NavigationLink had a zero-size EmptyView label, so cards didn't
+/// respond to taps at all.)
 struct CardLink<Value: Hashable, Content: View>: View {
+    @Binding var selection: Value?
     let value: Value
     @ViewBuilder var content: () -> Content
     @State private var tapTick = 0
 
     var body: some View {
-        ZStack {
+        Button {
+            tapTick += 1
+            selection = value
+        } label: {
             content()
-            NavigationLink(value: value) { EmptyView() }
-                .opacity(0)
+                .contentShape(Rectangle())
         }
-        // simultaneous so navigation still works; TapGesture cancels
-        // on scroll drags, so this only fires on a real tap.
-        .simultaneousGesture(TapGesture().onEnded { tapTick += 1 })
+        .buttonStyle(.plain)
         .haptic(.impact(weight: .light), trigger: tapTick)
     }
 }
