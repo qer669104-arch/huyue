@@ -5,6 +5,7 @@ struct HuYueApp: App {
     @StateObject private var session = SessionStore()
     @StateObject private var settings = SettingsStore()
     @StateObject private var theme = ThemeStore()
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
@@ -18,6 +19,12 @@ struct HuYueApp: App {
                 .onAppear {
                     HupuAPI.shared.cookieProvider = {
                         KeychainStore.read(key: "hupu-cookie")
+                    }
+                    HighRefreshRate.apply(enabled: HighRefreshRate.isEnabled)
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active {
+                        HighRefreshRate.apply(enabled: HighRefreshRate.isEnabled)
                     }
                 }
         }

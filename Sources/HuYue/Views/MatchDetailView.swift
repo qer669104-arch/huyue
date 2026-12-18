@@ -332,8 +332,8 @@ struct MatchDetailView: View {
             .foregroundStyle(scoreColor(player.scoreValue))
             .frame(minWidth: 58)
             .padding(.vertical, 6)
-            .liquidGlass(in: RoundedRectangle(cornerRadius: 10, style: .continuous),
-                         tint: scoreColor(player.scoreValue).opacity(0.30))
+            .flatTint(in: RoundedRectangle(cornerRadius: 10, style: .continuous),
+                      tint: scoreColor(player.scoreValue).opacity(0.18))
             if player.bizType != nil {
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.bold))
@@ -365,25 +365,32 @@ struct MatchCommentRowView: View {
     var body: some View {
         let content = VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
-                if comment.avatarURL != nil {
-                    AvatarView(url: comment.avatarURL, size: 32)
-                } else {
-                    InitialAvatarView(name: comment.username, size: 32)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(comment.username)
-                        .font(.subheadline.weight(.semibold))
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        if let date = comment.dateText, !date.isEmpty {
-                            Text(date)
+                ProfileTapTarget(ref: comment.puid.map {
+                    UserRef(puid: $0, nickname: comment.username,
+                            avatarURL: comment.avatarURL)
+                }) {
+                    HStack(spacing: 9) {
+                        if comment.avatarURL != nil {
+                            AvatarView(url: comment.avatarURL, size: 32)
+                        } else {
+                            InitialAvatarView(name: comment.username, size: 32)
                         }
-                        if let ip = comment.ipLocation, !ip.isEmpty {
-                            Text(ip)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(comment.username)
+                                .font(.subheadline.weight(.semibold))
+                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                if let date = comment.dateText, !date.isEmpty {
+                                    Text(date)
+                                }
+                                if let ip = comment.ipLocation, !ip.isEmpty {
+                                    Text(ip)
+                                }
+                            }
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
                         }
                     }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
                 }
                 Spacer()
                 if comment.score > 0 {
@@ -422,7 +429,7 @@ struct MatchCommentRowView: View {
             }
 
             if !comment.imageURLs.isEmpty {
-                ContentBlocksView(blocks: comment.imageURLs.map { ContentBlock.image($0) })
+                ContentBlocksView(blocks: comment.imageURLs.map { ContentBlock.image(ContentImage(url: $0)) })
             }
 
             HStack(spacing: 18) {

@@ -24,7 +24,6 @@ final class SearchViewModel: ObservableObject {
 
 struct SearchView: View {
     @EnvironmentObject private var theme: ThemeStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var model = SearchViewModel()
     @State private var query = ""
     @State private var selectedBoard: Board?
@@ -96,10 +95,9 @@ private struct HotWordRow: View {
     let word: String
     let action: () -> Void
     @EnvironmentObject private var theme: ThemeStore
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var rankTint: Color {
-        index < 3 ? theme.accent : Color.clear
+        index < 3 ? theme.accent : Color.secondary.opacity(0.08)
     }
 
     private var rankTextColor: Color {
@@ -114,8 +112,8 @@ private struct HotWordRow: View {
                     .monospacedDigit()
                     .foregroundStyle(rankTextColor)
                     .frame(width: 26, height: 26)
-                    .liquidGlass(in: RoundedRectangle(cornerRadius: 8, style: .continuous),
-                                 tint: rankTint)
+                    .flatTint(in: RoundedRectangle(cornerRadius: 8, style: .continuous),
+                              tint: rankTint)
                 Text(word)
                     .font(.body)
                     .foregroundStyle(.primary)
@@ -125,9 +123,6 @@ private struct HotWordRow: View {
                     Image(systemName: "flame.fill")
                         .font(.footnote)
                         .foregroundStyle(.red)
-                        .symbolEffect(.pulse,
-                                      options: .repeating.speed(0.45),
-                                      isActive: !reduceMotion)
                 }
                 Image(systemName: "chevron.right")
                     .font(.caption2.weight(.semibold))

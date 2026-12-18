@@ -199,6 +199,7 @@ final class HupuAPI {
             title: title,
             boardName: Self.str(basic["topicName"]),
             authorName: Self.str(author["name"]),
+            authorPuid: Self.str(author["puid"]),
             blocks: blocks,
             lightReplies: light,
             replies: initial,
@@ -218,10 +219,12 @@ final class HupuAPI {
             blocks: parseHTML(str(r["content"]) ?? ""),
             lightCount: int(r["light"]) ?? 0,
             replyCount: int(r["replies"]) ?? 0,
-            timeText: str(r["create_time"]),
+            timeText: str(r["createDt"]) ?? str(r["create_time"]),
             isOP: (int(r["is_lz"]) ?? 0) == 1,
             quoteUsername: str(quote["username"]),
-            quoteBlocks: parseHTML(str(quote["content"]) ?? "")
+            quoteBlocks: parseHTML(str(quote["content"]) ?? ""),
+            puid: str(user["puid"]),
+            quotePuid: str(quote["puid"])
         )
     }
 
@@ -263,10 +266,12 @@ final class HupuAPI {
             blocks: parseHTML(str(r["content"]) ?? ""),
             lightCount: int(r["lights"]) ?? int(r["light"]) ?? 0,
             replyCount: int(r["replies"]) ?? 0,
-            timeText: nil,
+            timeText: str(user["createDt"]) ?? str(r["createDt"]),
             isOP: (r["lz"] as? Bool) ?? ((int(r["is_lz"]) ?? 0) == 1),
             quoteUsername: str(quote["username"]) ?? str(quoteUser["username"]),
-            quoteBlocks: parseHTML(str(quote["content"]) ?? "")
+            quoteBlocks: parseHTML(str(quote["content"]) ?? ""),
+            puid: str(user["puid"]),
+            quotePuid: str(quote["puid"]) ?? str(quoteUser["puid"])
         )
     }
 
@@ -313,7 +318,13 @@ final class HupuAPI {
                 }
             } else if let src = attribute("data-origin", in: tag) ?? attribute("src", in: tag),
                       let url = url(src) {
-                blocks.append(.image(url))
+                // Dimensions from attrs when present; ContentImage
+                // falls back to the _w_N_h_N_ embedded in CDN URLs.
+                blocks.append(.image(ContentImage(
+                    url: url,
+                    width: attribute("width", in: tag).flatMap { Int($0) },
+                    height: attribute("height", in: tag).flatMap { Int($0) }
+                )))
             }
             rest = String(rest[range.upperBound...])
         }
@@ -717,7 +728,103 @@ final class HupuAPI {
             dateText: str(c["commentDate"]),
             ipLocation: str(c["ipLocation"]),
             parentUsername: hasParent ? str(c["parentCommentUserName"]) : nil,
-            parentContent: hasParent ? str(c["parentCommentContent"]).map { decodeEntities($0) } : nil
+            parentContent: hasParent ? str(c["parentCommentContent"]).map { decodeEntities($0) } : nil,
+            puid: str(c["commentUserId"]),
+            parentPuid: hasParent ? str(c["parentCommentUserId"]) : nil
         )
+    }
+
+    // MARK: - User profile
+
+    /// Verified guest-accessible 2026-12-18: GET m.hupu.com/user/{puid}
+    /// SSR pageProps carries userInfoData (nickname, header, level,
+    /// follow/be_follow/be_light counts, location_str, reg_time_str,
+    /// bbs_msg_count = thread count, bbs_post_count = reply count),
+    /// threadList (recent threads) and replyList (latest 20 replies).
+    /// No pagination endpoint exists on the mobile web page (page
+    /// params are ignored; "more" pushes to the official app), so the
+    /// profile shows exactly what SSR returns and says so in the UI
+    /// when counts exceed the returned lists.
+    func fetchUserProfile(puid: String) async throws -> UserProfile {
+        let props = try await pageProps(URL(string: "https://m.hupu.com/user/\(puid)")!)
+        let info = Self.dict(props["userInfoData"])
+        guard let nickname = Self.str(info["nickname"]) else {
+            throw AppError.empty("没有获取到用户信息")
+        }
+
+        let threads: [UserThreadItem] = Self.array(props["threadList"]).compactMap { raw in
+            let t = Self.dict(raw)
+            guard let tid = Self.int(t["tid"]),
+                  let title = Self.str(t["title"]) else { return nil }
+            return UserThreadItem(
+                id: tid,
+                title: title,
+                boardName: Self.str(t["topic_name"]),
+                summary: Self.str(t["summary"]),
+                replies: Self.int(t["replies"]) ?? 0,
+                lights: Self.int(t["lights"]) ?? 0,
+                recommendNum: Self.int(t["recommend_num"]) ?? 0,
+                timeText: Self.epochText(t["create_time"]),
+                isVideo: Self.str(t["type"]) == "video"
+            )
+        }
+
+        let replies: [UserReplyItem] = Self.array(props["replyList"]).compactMap { raw in
+            let r = Self.dict(raw)
+            guard let pid = Self.str(r["pid"]),
+                  let tid = Self.int(r["tid"]) else { return nil }
+            let quote = Self.dict(r["quoteInfo"])
+            let quoteContent = Self.str(quote["content"])
+            return UserReplyItem(
+                id: pid,
+                tid: tid,
+                threadTitle: Self.str(r["title"]) ?? "帖子详情",
+                content: Self.decodeEntities(Self.str(r["content"]) ?? ""),
+                lightCount: Self.int(r["lightCount"]) ?? 0,
+                replyCount: Self.int(r["replyReplyNum"]) ?? 0,
+                timeText: Self.str(r["formatTime"]),
+                quoteUsername: Self.str(quote["username"]),
+                quoteContent: quoteContent.map {
+                    Self.plainText($0)
+                },
+                quotePuid: Self.str(quote["puid"])
+            )
+        }
+
+        return UserProfile(
+            puid: Self.str(info["puid"]) ?? puid,
+            nickname: nickname,
+            avatarURL: Self.url(info["header"]),
+            headerBackURL: Self.url(info["header_back"]),
+            levelText: Self.str(info["bbsUserLevelDesc"]),
+            levelColorHex: Self.str(info["bbsUserLevelColor"]),
+            followCount: Self.int(info["follow_count"]) ?? 0,
+            followerCount: Self.int(info["be_follow_count"]) ?? 0,
+            lightCount: Self.int(info["be_light_count"]) ?? 0,
+            reputation: Self.int(Self.dict(info["reputation"])["value"]),
+            locationText: Self.str(info["location_str"]) ?? Self.str(info["location"]),
+            regTimeText: Self.str(info["reg_time_str"]),
+            threadCount: Self.int(info["bbs_msg_count"]) ?? threads.count,
+            replyCount: Self.int(info["bbs_post_count"]) ?? replies.count,
+            threads: threads,
+            replies: replies
+        )
+    }
+
+    /// Epoch seconds -> "2026-12-18" style date text (empty if absent).
+    static func epochText(_ value: Any?) -> String {
+        guard let seconds = double(value), seconds > 0 else { return "" }
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        return formatter.string(from: Date(timeIntervalSince1970: seconds))
+    }
+
+    /// Strips HTML tags for quote previews.
+    static func plainText(_ html: String) -> String {
+        var text = html.replacingOccurrences(
+            of: "<[^>]+>", with: "", options: .regularExpression)
+        text = decodeEntities(text)
+        return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

@@ -124,14 +124,20 @@ struct ThreadView: View {
 
             HStack(spacing: 8) {
                 if let author = detail.authorName, !author.isEmpty {
-                    InitialAvatarView(name: author, size: 30)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(author)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        Text("楼主")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                    ProfileTapTarget(ref: detail.authorPuid.map {
+                        UserRef(puid: $0, nickname: author)
+                    }) {
+                        HStack(spacing: 8) {
+                            InitialAvatarView(name: author, size: 30)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(author)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text("楼主")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 Spacer()
@@ -178,24 +184,31 @@ struct ReplyRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
-                if reply.avatarURL != nil {
-                    AvatarView(url: reply.avatarURL, size: 34)
-                } else {
-                    InitialAvatarView(name: reply.username, size: 34)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 6) {
-                        Text(reply.username)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                        if reply.isOP {
-                            BadgeView(text: "楼主")
+                ProfileTapTarget(ref: reply.puid.map {
+                    UserRef(puid: $0, nickname: reply.username,
+                            avatarURL: reply.avatarURL)
+                }) {
+                    HStack(spacing: 9) {
+                        if reply.avatarURL != nil {
+                            AvatarView(url: reply.avatarURL, size: 34)
+                        } else {
+                            InitialAvatarView(name: reply.username, size: 34)
                         }
-                    }
-                    if let time = reply.timeText, !time.isEmpty {
-                        Text(time)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            HStack(spacing: 6) {
+                                Text(reply.username)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                if reply.isOP {
+                                    BadgeView(text: "楼主")
+                                }
+                            }
+                            if let time = reply.timeText, !time.isEmpty {
+                                Text(time)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 Spacer()
@@ -436,16 +449,23 @@ struct SubReplyRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 9) {
-                if reply.avatarURL != nil {
-                    AvatarView(url: reply.avatarURL, size: 30)
-                } else {
-                    InitialAvatarView(name: reply.username, size: 30)
-                }
-                Text(reply.username)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
-                if reply.isOP {
-                    BadgeView(text: "楼主")
+                ProfileTapTarget(ref: reply.puid.map {
+                    UserRef(puid: $0, nickname: reply.username,
+                            avatarURL: reply.avatarURL)
+                }) {
+                    HStack(spacing: 9) {
+                        if reply.avatarURL != nil {
+                            AvatarView(url: reply.avatarURL, size: 30)
+                        } else {
+                            InitialAvatarView(name: reply.username, size: 30)
+                        }
+                        Text(reply.username)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                        if reply.isOP {
+                            BadgeView(text: "楼主")
+                        }
+                    }
                 }
                 Spacer()
             }

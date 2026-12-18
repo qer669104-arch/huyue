@@ -20,6 +20,7 @@ targets:
       path: Sources/HuYue/Info.plist
       properties:
         CFBundleDisplayName: 虎阅
+        CADisableMinimumFrameDurationOnPhone: true
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
